@@ -1,0 +1,18 @@
+{
+  "AgentRecognizeHelper": {
+    "name": "智能体辅助识别",
+    "description": "在整理识别阶段直接调用 MoviePilot 内置智能助手所配置的 LLM，解析原生无法识别的文件名并回填片名、年份、季集。",
+    "labels": "AI,识别,LLM,整理辅助,智能助手",
+    "version": "1.0.1",
+    "icon": "Moviepilot_A.png",
+    "author": "zhqhOvO",
+    "level": 1,
+    "release": true,
+    "system_version": ">=3.0.0",
+    "plugin_readme": "https://raw.githubusercontent.com/zhqhOvO/MoviePilot-Plugins/main/README.md",
+    "history": {
+      "v1.0.1": "修复详情页识别记录表格排版：时间、置信度、来源列固定宽度且不换行，标题与识别结果列均衡分配宽度并自动换行。",
+      "v1.0.0": "初始版本：监听 NameRecognize，直接调用系统内置智能助手模型识别文件名，校验并回填片名、年份、季集，支持置信度阈值、超时、内存缓存和最近记录。"
+    }
+  }
+}
