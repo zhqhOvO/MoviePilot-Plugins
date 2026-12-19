@@ -17,6 +17,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.plugins import _PluginBase
+from app.schemas import Response
 from app.schemas.types import ChainEventType, MessageType
 from app.sdk.config import settings
 from app.sdk.events import Event, eventmanager
@@ -72,7 +73,7 @@ class AgentRecognizeHelper(_PluginBase):
         "支持 Token 用量统计与识别通知。"
     )
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.2.0"
+    plugin_version = "1.2.1"
     plugin_author = "zhqhOvO"
     author_url = "https://github.com/zhqhOvO"
     plugin_config_prefix = "agentrecognizehelper_"
@@ -189,8 +190,45 @@ class AgentRecognizeHelper(_PluginBase):
         return []
 
     def get_api(self) -> List[Dict[str, Any]]:
-        """本插件不暴露额外后端接口，返回空列表。"""
-        return []
+        """注册详情页按钮用于清理识别历史的插件 API。"""
+        return [
+            {
+                "path": "/clear_history",
+                "endpoint": self.clear_history,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "清理 AI 识别记录",
+            }
+        ]
+
+    def clear_history(self) -> Response[Dict[str, int]]:
+        """清除最近识别记录和累计命中次数，保留 Token 统计与 AI/TMDB 缓存。"""
+        lock = self._history_lock
+        if lock is None:
+            lock = threading.Lock()
+            self._history_lock = lock
+        cleared_count = 0
+        with lock:
+            history = self._history or {"total_hits": 0, "recent": []}
+            recent = history.get("recent") or []
+            cleared_count = max(int(history.get("total_hits") or 0), len(recent))
+            cleared = {"total_hits": 0, "recent": []}
+            try:
+                self.save_data(HISTORY_DATA_KEY, cleared)
+            except Exception as exc:
+                logger.error(f"[{self.plugin_name}] 清理识别记录失败：{exc}")
+                return Response(
+                    success=False,
+                    message="清理识别记录失败，请查看 MoviePilot 日志",
+                    data={"cleared_count": 0},
+                )
+            self._history = cleared
+        logger.info(f"[{self.plugin_name}] 已清理 {cleared_count} 条识别记录")
+        return Response(
+            success=True,
+            message=f"已清理 {cleared_count} 条识别记录；Token 用量统计与识别缓存已保留",
+            data={"cleared_count": cleared_count},
+        )
 
     def get_form(self) -> Tuple[List[dict], Dict[str, Any]]:
         """返回 Vuetify JSON 配置表单以及首次打开时的默认配置。"""
@@ -577,6 +615,53 @@ class AgentRecognizeHelper(_PluginBase):
         )
 
         recent = history.get("recent") or []
+        content.append(
+            {
+                "component": "VAlert",
+                "props": {
+                    "type": "warning",
+                    "variant": "tonal",
+                    "class": "mt-4",
+                    "text": (
+                        "下方操作只清空“最近识别记录”和累计命中数；"
+                        "不会清除 Token 用量统计、识别缓存、插件配置或 MoviePilot 媒体库数据。"
+                    ),
+                },
+            }
+        )
+        content.append(
+            {
+                "component": "VRow",
+                "props": {"class": "mb-2"},
+                "content": [
+                    {
+                        "component": "VCol",
+                        "props": {"cols": 12, "md": 4},
+                        "content": [
+                            {
+                                "component": "VBtn",
+                                "props": {
+                                    "color": "error",
+                                    "variant": "tonal",
+                                    "prepend-icon": "mdi-history",
+                                    "block": True,
+                                },
+                                "text": "清理识别记录",
+                                "events": {
+                                    "click": {
+                                        "api": (
+                                            f"plugin/AgentRecognizeHelper/clear_history"
+                                            f"?apikey={settings.API_TOKEN}"
+                                        ),
+                                        "method": "get",
+                                    }
+                                },
+                            }
+                        ],
+                    }
+                ],
+            }
+        )
         if recent:
             content.append(
                 {

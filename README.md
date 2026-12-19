@@ -4,7 +4,7 @@
 
 - 插件 ID：`AgentRecognizeHelper`
 - 插件名称：智能体辅助识别
-- 插件版本：`1.2.0`
+- 插件版本：`1.2.1`
 - 运行环境：MoviePilot v3（包索引声明 `>=3.0.0`）
 - UI 模式：Vuetify JSON，无需前端构建
 - 额外依赖：无。直接复用 MoviePilot 已安装的 `LLMHelper`、LangChain 消息组件、内置 TMDB 模块与系统模型配置
@@ -25,7 +25,7 @@ moviepilot-plugins-local/
 ├── README.md
 ├── plugins.v3/
 │   └── agentrecognizehelper/
-│       ├── __init__.py          # V3 插件入口：配置、事件处理、缓存、历史、Token 统计、通知、详情页
+│       ├── __init__.py          # V3 插件入口：配置、事件处理、历史清理、缓存、Token 统计、通知、详情页
 │       ├── recognizer.py        # 内置 LLM 调用、提示词、JSON 提取、字段校验与 Token 用量提取
 │       └── tmdb_matcher.py      # 用宿主 MoviePilot TMDB 校验候选、选中文/英文官方名与解析 TMDB ID
 └── tests/
@@ -158,6 +158,15 @@ MoviePilot 还会比较修正后的 `name`、`year` 与它原先解析出的片�
 - **识别历史**：每次成功回填（包括缓存命中）累计命中次数 +1，并在插件数据表保存最近 30 条：时间、原始标题、识别结果、置信度、本次 Token、来源（`AI · 耗时` 或 `缓存`）。缓存命中的 Token 列显示 0；模型未上报用量的真实调用或旧版本历史显示 `—`。历史保存失败只记录警告，不影响事件写回。
 - **最近一次失败**：仅保存在内存中，展示失败时间和原因，不包含 API Key；下一次成功后自动清除。
 
+### 清理识别记录
+
+详情页点击 **“清理识别记录”** 会通过插件 API `clear_history` 清空：
+
+- 最近 30 条识别记录；
+- 累计识别命中次数。
+
+**不会清理**：Token/模型调用统计、AI+TMDB 成功结果内存缓存、最近一次错误、插件配置、MoviePilot 的媒体库/下载/刮削数据。清理成功后近期识别表显示“暂无识别记录”；缓存命中数与 Token 统计卡片仍保留原值。若插件数据持久化失败，接口返回失败且详情页会保留当前内存记录，不会伪报清理成功。API 使用 MoviePilot 登录态（bear）鉴权。
+
 ## 详情页
 
 - 显示插件是否启用，以及当前检测到的内置模型 `Provider / Model ID`；若检测到 `RECOGNIZE_PLUGIN_FIRST=true`，状态区显示“插件已暂停调用 AI”的警告而不是绿色运行中。
@@ -170,8 +179,8 @@ MoviePilot 还会比较修正后的 `name`、`year` 与它原先解析出的片�
 
 - GitHub 仓库：<https://github.com/zhqhOvO/MoviePilot-Plugins>
 - 插件索引：<https://raw.githubusercontent.com/zhqhOvO/MoviePilot-Plugins/main/package.v3.json>
-- 当前版本：`1.2.0`
-- GitHub Release：标签 `AgentRecognizeHelper_v1.2.0`，资产 `agentrecognizehelper_v1.2.0.zip`
+- 当前版本：`1.2.1`
+- GitHub Release：标签 `AgentRecognizeHelper_v1.2.1`，资产 `agentrecognizehelper_v1.2.1.zip`
 
 MoviePilot 的远程插件市场配置项为 `PLUGIN_MARKET`，多个仓库地址使用英文逗号分隔。要保留官方市场并同时订阅本仓库，可在系统设置中把下面的地址加入插件市场仓库列表，或在 Compose 环境变量中设置：
 
@@ -180,7 +189,7 @@ environment:
   - PLUGIN_MARKET=https://github.com/jxxghp/MoviePilot-Plugins,https://github.com/zhqhOvO/MoviePilot-Plugins
 ```
 
-重建容器后进入 MoviePilot → 插件市场 → 刷新，搜索 **智能体辅助识别**（作者 `zhqhOvO`，版本 `1.2.0`）→ 安装或更新。
+重建容器后进入 MoviePilot → 插件市场 → 刷新，搜索 **智能体辅助识别**（作者 `zhqhOvO`，版本 `1.2.1`）→ 安装或更新。
 
 `package.v3.json` 已声明 `"release": true`，MoviePilot 默认优先从 GitHub Release 下载规范的插件资产；若 Release 暂时不可用，宿主也会回退到 GitHub `plugins.v3/agentrecognizehelper/` 文件列表安装。仓库默认分支必须保持为 `main`，因为 MoviePilot 从该分支读取插件索引。
 
@@ -213,7 +222,7 @@ environment:
 
    应看到 `package.v3.json` 和 `plugins.v3`。
 
-4. 进入 MoviePilot 网页 → 插件市场 → 刷新 → 搜索 **智能体辅助识别**（作者 `zhqhOvO`，版本 `1.2.0`）→ 安装或更新。
+4. 进入 MoviePilot 网页 → 插件市场 → 刷新 → 搜索 **智能体辅助识别**（作者 `zhqhOvO`，版本 `1.2.1`）→ 安装或更新。
 5. 打开插件配置，开启“启用智能体辅助识别”，按需调整超时、置信度、Token 通知相关开关，保存。
 6. 查看 MoviePilot 日志，启用成功时应出现类似：
 
@@ -237,7 +246,7 @@ environment:
 python -X utf8 -m unittest discover -s tests/v3/agentrecognizehelper -p "test_*.py" -v
 ```
 
-当前共 **70 项测试全部通过**，覆盖：
+当前共 **74 项测试全部通过**，覆盖：
 
 - 模型回复为纯 JSON、代码块、思考前缀、内容块列表、空候选、非法 JSON、`Unknown` 名称时的解析与拒绝；
 - 年份、季号、集号、置信度的字符串/数值归一化、范围校验和缺失值降级；
@@ -252,10 +261,11 @@ python -X utf8 -m unittest discover -s tests/v3/agentrecognizehelper -p "test_*.
 - AI+TMDB 回填：事件写入中文官方名/年份/季集/`tmdb_id`、历史与成功通知显示 `TMDB:ID`、缓存复用已校验结果不再请求 AI/TMDB；TMDB 校验失败/异常不回填、计入失败调用与 Token、发送失败通知；
 - 置信度阈值过滤、成功缓存、缓存模型隔离、切换模型重新调用、缓存清空；缓存命中不重复计 Token、不发通知；
 - 历史持久化、最近 30 条上限、历史保存失败隔离；Token/调用统计累计、成功/低置信度/失败分类、持久化跨重载恢复、统计保存失败隔离；
+- 清理识别记录：详情页按钮生成正确的 `plugin/AgentRecognizeHelper/clear_history` API 与登录态鉴权、API 清空最近记录/累计命中数而保留 Token 统计与识别缓存、空历史重复清理幂等、持久化失败时保留内存记录并返回失败；
 - 成功通知内容与字段、失败和低置信度通知、总开关与分项开关、五分钟同类失败节流、通知渠道异常隔离、`MessageType.Plugin` 调用；
 - 配置范围限制、默认提示词恢复、通知默认值、Vuetify JSON 配置表单、详情页 Token 卡片与六列表格列宽/换行样式、V3 包元数据一致性。
 
-**验证范围说明**：当前工作区没有运行中的 MoviePilot 实例，也没有可用的内置模型凭证，因此测试使用宿主替身、假 `LLMHelper`、假 `MediaChain.match_tmdbinfo` 返回的本地 TMDB 结构样本验证调用链、超时、清理与匹配逻辑；同时对照 MoviePilot v3 源码确认了 `app.agent.llm.helper.LLMHelper.get_llm`（异步）、`extract_text_content`、`close_llm`、`NameRecognize` 事件载荷、`_PluginBase`、`MediaChain.match_tmdbinfo`、`TheMovieDbModule` 及系统设置入口。**尚未在你的 MoviePilot 容器里用真实模型与真实 TMDB 网络执行端到端整理。** 首次升级后建议先观察一次真实整理：若 TMDB 查不到候选或标题/年份不符，详情页和日志会显示“TMDB 校验失败”及尝试的候选；如果模型漏填 `media_type` 或英文名，可在提示词中微调。
+**验证范围说明**：当前工作区没有运行中的 MoviePilot 实例，也没有可用的内置模型凭证，因此测试使用宿主替身、假 `LLMHelper`、假 `MediaChain.match_tmdbinfo` 返回的本地 TMDB 结构样本验证调用链、超时、清理与匹配逻辑；同时对照 MoviePilot v3 源码确认了 `app.agent.llm.helper.LLMHelper.get_llm`（异步）、`extract_text_content`、`close_llm`、`NameRecognize` 事件载荷、`_PluginBase`、`MediaChain.match_tmdbinfo`、`TheMovieDbModule` 及系统设置入口。**尚未在你的 MoviePilot 容器里用真实模型与真实 TMDB 网络执行端到端整理。** 首次升级后建议先观察一次真实整理：若 TMDB 查不到候选或标题/年份不符，详情页和日志会显示“TMDB 校验失败”及尝试的候选；如果模型漏填 `media_type` 或英文名，可在提示词中微调。清理识别记录按钮同样未在真实 MoviePilot 前端点击验证，仅通过 Vuetify JSON/API 结构测试核对。
 
 ## 已知边界与风险
 

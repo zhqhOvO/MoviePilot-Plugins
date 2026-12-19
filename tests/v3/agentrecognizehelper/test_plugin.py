@@ -113,6 +113,19 @@ class FakeSettings:
     LLM_PROVIDER = "deepseek"
     LLM_MODEL = "deepseek-chat"
     RECOGNIZE_PLUGIN_FIRST = False
+    API_TOKEN = "test-api-token"
+
+
+class FakeResponse:
+    """模拟 MoviePilot 统一 API Response。"""
+
+    def __init__(
+        self, success: bool, message: str = "", data: Optional[Dict[str, Any]] = None
+    ) -> None:
+        """保存 API 状态、提示文本和响应数据。"""
+        self.success = success
+        self.message = message
+        self.data = data
 
 
 class FakePluginBase:
@@ -156,6 +169,7 @@ class AgentRecognizeHelperPluginTests(unittest.TestCase):
         plugins_module._PluginBase = FakePluginBase
         schemas = types.ModuleType("app.schemas")
         schemas.__path__ = []
+        schemas.Response = FakeResponse
         schema_types = types.ModuleType("app.schemas.types")
 
         class FakeChainEventType:
@@ -637,6 +651,85 @@ class AgentRecognizeHelperPluginTests(unittest.TestCase):
         finally:
             plugin.stop_service()
 
+    def test_clear_history_api_clears_records_but_preserves_usage_and_recognition_cache(self) -> None:
+        """清理识别记录 API 清零命中列表与累计数，但保留 Token 统计、缓存和插件配置。"""
+        self._init({"notify": True, "confidence_threshold": 0.5})
+        self.next_result = self.make_result(
+            "官方中文名", "2026", 1, 2, 0.93, self.token_cls(100, 20, 120)
+        )
+        event_data = {"title": "整理识别历史清理测试.S01E02.mkv"}
+        self._invoke_from_module("app.chain.transfer.execution", FakeEvent(event_data))
+        self.assertEqual(self.plugin._history_snapshot()["total_hits"], 1)
+        self.assertEqual(self.plugin._cache_count(), 1)
+        usage_before = self.plugin._usage_snapshot()
+        config_before = {
+            "enabled": self.plugin._enabled,
+            "only_organize": self.plugin._only_organize,
+            "prompt": self.plugin._prompt,
+            "notify": self.plugin._notify,
+        }
+
+        apis = self.plugin.get_api()
+        self.assertEqual(len(apis), 1)
+        self.assertEqual(apis[0]["path"], "/clear_history")
+        self.assertEqual(apis[0]["methods"], ["GET"])
+        self.assertEqual(apis[0]["auth"], "bear")
+        response = apis[0]["endpoint"]()
+
+        self.assertTrue(response.success)
+        self.assertIn("已清理 1 条识别记录", response.message)
+        self.assertIn("Token 用量统计与识别缓存已保留", response.message)
+        self.assertEqual(response.data, {"cleared_count": 1})
+        self.assertEqual(self.plugin._history_snapshot(), {"total_hits": 0, "recent": []})
+        self.assertEqual(
+            FakePluginBase.data_store[self.plugin_module.HISTORY_DATA_KEY],
+            {"total_hits": 0, "recent": []},
+        )
+        self.assertEqual(self.plugin._usage_snapshot(), usage_before)
+        self.assertEqual(self.plugin._cache_count(), 1)
+        self.assertEqual(
+            {
+                "enabled": self.plugin._enabled,
+                "only_organize": self.plugin._only_organize,
+                "prompt": self.plugin._prompt,
+                "notify": self.plugin._notify,
+            },
+            config_before,
+        )
+        page_text = self._page_text(self.plugin.get_page())
+        self.assertIn("暂无识别记录", page_text)
+        self.assertIn("总 Token", page_text)
+        self.assertIn("120", page_text)
+
+    def test_clear_history_api_on_empty_history_is_idempotent(self) -> None:
+        """没有识别记录时重复调用清理接口仍成功且只返回零清理数量。"""
+        response = self.plugin.clear_history()
+        self.assertTrue(response.success)
+        self.assertEqual(response.data, {"cleared_count": 0})
+        self.assertEqual(self.plugin._history_snapshot(), {"total_hits": 0, "recent": []})
+
+    def test_clear_history_persistence_failure_keeps_in_memory_records(self) -> None:
+        """持久化清理失败时 API 返回失败，并保留内存记录避免假装已经清理。"""
+        self._init({"only_organize": False})
+        self.plugin.recognize(FakeEvent({"title": "保留的识别记录.mkv"}))
+        before = self.plugin._history_snapshot()
+        usage_before = self.plugin._usage_snapshot()
+
+        def fail_save(key: str, value: Any, plugin_id: Optional[str] = None) -> None:
+            """模拟插件历史数据表暂时不可写。"""
+            raise RuntimeError("database unavailable")
+
+        self.plugin.save_data = fail_save
+        response = self.plugin.clear_history()
+        self.assertFalse(response.success)
+        self.assertEqual(response.data, {"cleared_count": 0})
+        self.assertIn("清理识别记录失败", response.message)
+        self.assertEqual(self.plugin._history_snapshot(), before)
+        self.assertEqual(self.plugin._usage_snapshot(), usage_before)
+        self.assertTrue(
+            any("清理识别记录失败" in text for _level, text in self.fake_logger.messages)
+        )
+
     def test_form_defaults_are_valid_vuetify_json(self) -> None:
         """默认配置表单可序列化，包含启停、超时、置信度、通知开关、提示词与说明。"""
         form, defaults = self.plugin.get_form()
@@ -667,6 +760,39 @@ class AgentRecognizeHelperPluginTests(unittest.TestCase):
         self.assertIn("优先使用辅助识别", serialized)
         self.assertIn("仅在整理/入库流程中执行", serialized)
         self.assertIn("TMDB", serialized)
+
+    def test_detail_page_has_clear_history_action_and_keeps_token_stats_visible(self) -> None:
+        """详情页提供清理识别记录按钮并明确说明 Token 统计与识别缓存会保留。"""
+        page = self.plugin.get_page()
+        buttons: List[Dict[str, Any]] = []
+
+        def walk(node: Any) -> None:
+            """递归收集 JSON 页面节点中的 VBtn。"""
+            if isinstance(node, dict):
+                if node.get("component") == "VBtn":
+                    buttons.append(node)
+                for child in node.get("content") or []:
+                    walk(child)
+            elif isinstance(node, list):
+                for child in node:
+                    walk(child)
+
+        walk(page)
+        clear_buttons = [button for button in buttons if button.get("text") == "清理识别记录"]
+        self.assertEqual(len(clear_buttons), 1)
+        button = clear_buttons[0]
+        self.assertEqual(button["props"]["color"], "error")
+        self.assertEqual(button["props"]["variant"], "tonal")
+        self.assertEqual(button["events"]["click"]["method"], "get")
+        self.assertIn(
+            "plugin/AgentRecognizeHelper/clear_history?apikey=",
+            button["events"]["click"]["api"],
+        )
+        text = self._page_text(page)
+        self.assertIn("只清空“最近识别记录”和累计命中数", text)
+        self.assertIn("不会清除 Token 用量统计", text)
+        self.assertIn("清理识别记录", text)
+        self.assertIn("Token 用量与调用统计", text)
 
     def test_history_table_keeps_metadata_columns_on_single_line(self) -> None:
         """详情页表格固定元数据列宽并单行显示，标题、结果列均衡换行，Token 右对齐。"""
