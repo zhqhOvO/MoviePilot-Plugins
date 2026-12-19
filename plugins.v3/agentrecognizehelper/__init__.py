@@ -16,7 +16,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.plugins import _PluginBase
-from app.schemas.types import ChainEventType
+from app.schemas.types import ChainEventType, MessageType
 from app.sdk.config import settings
 from app.sdk.events import Event, eventmanager
 from app.sdk.logging import logger
@@ -25,6 +25,7 @@ from .recognizer import (
     AIRecognitionError,
     AIRecognitionResult,
     DEFAULT_PROMPT,
+    TokenUsage,
     recognize_filename,
 )
 
@@ -42,6 +43,10 @@ MAX_TIMEOUT_SECONDS = 300.0
 DEFAULT_CONFIDENCE_THRESHOLD = 0.6
 # 插件数据表中保存识别历史的键名。
 HISTORY_DATA_KEY = "ai_recognition_history"
+# 插件数据表中保存累计 Token 用量与调用统计的键名。
+USAGE_DATA_KEY = "ai_token_usage"
+# 同一文件同一失败原因的通知节流间隔，单位为秒。
+FAILURE_NOTIFY_INTERVAL_SECONDS = 300.0
 # 详情页表格：长文本列允许换行，元数据列保持单行并与首行对齐。
 _TABLE_WRAP_CELL_STYLE = (
     "white-space: normal; overflow-wrap: anywhere; word-break: break-word; "
@@ -59,10 +64,10 @@ class AgentRecognizeHelper(_PluginBase):
     plugin_name = "智能体辅助识别"
     plugin_desc = (
         "在整理识别阶段直接调用 MoviePilot 内置智能助手所配置的 LLM，"
-        "解析原生无法识别的文件名并回填片名、年份、季集。"
+        "解析原生无法识别的文件名并回填片名、年份、季集；支持 Token 用量统计与识别通知。"
     )
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.0.1"
+    plugin_version = "1.1.0"
     plugin_author = "zhqhOvO"
     author_url = "https://github.com/zhqhOvO"
     plugin_config_prefix = "agentrecognizehelper_"
@@ -78,6 +83,13 @@ class AgentRecognizeHelper(_PluginBase):
     _history: Optional[Dict[str, Any]] = None
     _history_lock: Any = None
     _last_error: Optional[Dict[str, str]] = None
+    _notify: bool = False
+    _notify_on_success: bool = True
+    _notify_on_failure: bool = False
+    _usage_stats: Optional[Dict[str, Any]] = None
+    _usage_lock: Any = None
+    _failure_notify_lock: Any = None
+    _failure_notify_times: Optional[Dict[str, float]] = None
 
     def init_plugin(self, config: Optional[Dict[str, Any]] = None) -> None:
         """读取配置、重置本次运行的缓存并同步名称识别事件处理器状态。"""
@@ -103,10 +115,17 @@ class AgentRecognizeHelper(_PluginBase):
         )
         prompt = str(config.get("prompt") or "").strip()
         self._prompt = prompt or DEFAULT_PROMPT
+        self._notify = bool(config.get("notify"))
+        self._notify_on_success = bool(config.get("notify_success", True))
+        self._notify_on_failure = bool(config.get("notify_failure", False))
         self._cache = {}
         self._cache_lock = threading.Lock()
         self._history_lock = threading.Lock()
         self._history = self._load_history()
+        self._usage_lock = threading.Lock()
+        self._usage_stats = self._load_usage_stats()
+        self._failure_notify_lock = threading.Lock()
+        self._failure_notify_times = {}
         self._last_error = None
 
         try:
@@ -124,10 +143,19 @@ class AgentRecognizeHelper(_PluginBase):
         if self._enabled:
             model_label = self._model_label()
             if model_label:
+                notify_label = (
+                    "成功+失败"
+                    if self._notify and self._notify_on_success and self._notify_on_failure
+                    else "仅成功"
+                    if self._notify and self._notify_on_success
+                    else "仅失败"
+                    if self._notify and self._notify_on_failure
+                    else "关闭"
+                )
                 logger.info(
                     f"[{self.plugin_name}] 已启用：使用 MoviePilot 内置智能助手模型 "
                     f"{model_label}，超时 {self._timeout:g} 秒，"
-                    f"最低置信度 {self._confidence_threshold:.2f}"
+                    f"最低置信度 {self._confidence_threshold:.2f}，通知：{notify_label}"
                 )
             else:
                 logger.warning(
@@ -172,7 +200,9 @@ class AgentRecognizeHelper(_PluginBase):
                                                 "不需要在插件里重复填写模型密钥。"
                                                 "只有原生识别失败（或系统开启识别插件优先）时才会调用；"
                                                 "每次调用会消耗该模型的额度，且 AI 结果可能出错，"
-                                                "请结合置信度和命中记录观察。"
+                                                "请结合置信度和命中记录观察。每次真实模型调用"
+                                                "都会尝试统计输入、输出与总 Token；开启通知后"
+                                                "可通过 MoviePilot 已配置的通知渠道接收结果。"
                                             ),
                                         },
                                     }
@@ -243,6 +273,56 @@ class AgentRecognizeHelper(_PluginBase):
                         "content": [
                             {
                                 "component": "VCol",
+                                "props": {"cols": 12, "md": 4},
+                                "content": [
+                                    {
+                                        "component": "VSwitch",
+                                        "props": {
+                                            "model": "notify",
+                                            "label": "启用识别通知",
+                                            "hint": "通过 MoviePilot 已配置的通知渠道发送",
+                                            "persistent-hint": True,
+                                        },
+                                    }
+                                ],
+                            },
+                            {
+                                "component": "VCol",
+                                "props": {"cols": 12, "md": 4},
+                                "content": [
+                                    {
+                                        "component": "VSwitch",
+                                        "props": {
+                                            "model": "notify_success",
+                                            "label": "识别成功时通知",
+                                            "hint": "真实 AI 调用成功并回填时发送；缓存命中不重复通知",
+                                            "persistent-hint": True,
+                                        },
+                                    }
+                                ],
+                            },
+                            {
+                                "component": "VCol",
+                                "props": {"cols": 12, "md": 4},
+                                "content": [
+                                    {
+                                        "component": "VSwitch",
+                                        "props": {
+                                            "model": "notify_failure",
+                                            "label": "失败或低置信度时通知",
+                                            "hint": "包含超时、上游异常、格式错误和低置信度跳过；同类失败 5 分钟内最多通知一次",
+                                            "persistent-hint": True,
+                                        },
+                                    }
+                                ],
+                            },
+                        ],
+                    },
+                    {
+                        "component": "VRow",
+                        "content": [
+                            {
+                                "component": "VCol",
                                 "props": {"cols": 12},
                                 "content": [
                                     {
@@ -296,6 +376,9 @@ class AgentRecognizeHelper(_PluginBase):
             "timeout": DEFAULT_TIMEOUT_SECONDS,
             "confidence_threshold": DEFAULT_CONFIDENCE_THRESHOLD,
             "prompt": DEFAULT_PROMPT,
+            "notify": False,
+            "notify_success": True,
+            "notify_failure": False,
         }
 
     def get_page(self) -> List[Dict[str, Any]]:
@@ -369,6 +452,67 @@ class AgentRecognizeHelper(_PluginBase):
                 }
             )
 
+        usage_stats = self._usage_snapshot()
+        usage_input = self._format_number(usage_stats.get("input_tokens") or 0)
+        usage_output = self._format_number(usage_stats.get("output_tokens") or 0)
+        last_used_at = str(usage_stats.get("last_used_at") or "")
+        content.append(
+            {
+                "component": "h3",
+                "props": {"class": "text-h6 mt-4 mb-2"},
+                "text": "Token 用量与调用统计",
+            }
+        )
+        content.append(
+            {
+                "component": "VRow",
+                "props": {"class": "mb-2"},
+                "content": [
+                    self._build_stat_card(
+                        "总 Token",
+                        self._format_number(usage_stats.get("total_tokens") or 0),
+                        "mdi-counter",
+                        "primary",
+                        f"输入 {usage_input} · 输出 {usage_output}",
+                    ),
+                    self._build_stat_card(
+                        "真实模型调用",
+                        self._format_number(usage_stats.get("call_count") or 0),
+                        "mdi-creation",
+                        "info",
+                        (
+                            f"成功 {self._format_number(usage_stats.get('success_count') or 0)}"
+                            f" · 跳过 {self._format_number(usage_stats.get('rejected_count') or 0)}"
+                            f" · 失败 {self._format_number(usage_stats.get('failed_count') or 0)}"
+                        ),
+                    ),
+                    self._build_stat_card(
+                        "最近一次 Token",
+                        (
+                            self._format_number(usage_stats.get("last_total_tokens") or 0)
+                            if last_used_at
+                            else "—"
+                        ),
+                        "mdi-flash-outline",
+                        "secondary",
+                        (
+                            f"输入 {self._format_number(usage_stats.get('last_input_tokens') or 0)}"
+                            f" · 输出 {self._format_number(usage_stats.get('last_output_tokens') or 0)}"
+                            if last_used_at
+                            else "尚无模型调用"
+                        ),
+                    ),
+                    self._build_stat_card(
+                        "当前模型",
+                        model_label or "未配置",
+                        "mdi-robot-outline",
+                        "success" if model_label else "warning",
+                        f"最近调用：{last_used_at}" if last_used_at else "尚无调用记录",
+                    ),
+                ],
+            }
+        )
+
         recent = history.get("recent") or []
         if recent:
             content.append(
@@ -384,6 +528,7 @@ class AgentRecognizeHelper(_PluginBase):
                 title_text = str(entry.get("title") or "")
                 result_text = str(entry.get("result") or "")
                 confidence_text = str(entry.get("confidence") or "")
+                token_text = self._format_number(entry.get("total_tokens"))
                 source_text = str(entry.get("source") or "")
                 rows.append(
                     {
@@ -420,6 +565,14 @@ class AgentRecognizeHelper(_PluginBase):
                             },
                             {
                                 "component": "td",
+                                "props": {
+                                    "style": _TABLE_NOWRAP_CELL_STYLE
+                                    + " text-align: right;"
+                                },
+                                "text": token_text,
+                            },
+                            {
+                                "component": "td",
                                 "props": {"style": _TABLE_NOWRAP_CELL_STYLE},
                                 "text": source_text,
                             },
@@ -428,11 +581,15 @@ class AgentRecognizeHelper(_PluginBase):
                 )
             header_specs = (
                 ("时间", "width: 188px; white-space: nowrap;"),
-                ("原始标题", "width: 34%;"),
-                ("识别结果", "width: 34%;"),
+                ("原始标题", "width: 30%;"),
+                ("识别结果", "width: 30%;"),
                 (
                     "置信度",
                     "width: 88px; white-space: nowrap; text-align: center;",
+                ),
+                (
+                    "Token",
+                    "width: 92px; white-space: nowrap; text-align: right;",
                 ),
                 ("来源", "width: 112px; white-space: nowrap;"),
             )
@@ -500,6 +657,7 @@ class AgentRecognizeHelper(_PluginBase):
         if not title:
             return
 
+        model_label = self._model_label() or "未配置"
         cache_key = f"{self._model_cache_key()}\n{title}"
         result = self._cache_get(cache_key)
         elapsed = 0.0
@@ -513,20 +671,36 @@ class AgentRecognizeHelper(_PluginBase):
                     timeout_seconds=self._timeout,
                 )
             except AIRecognitionError as exc:
+                self._record_usage(exc.usage, model_label, "failed")
                 self._set_error(title, str(exc))
                 logger.warning(f"[{self.plugin_name}] AI 识别失败：{title} - {exc}")
+                self._notify_failure(title, str(exc), exc.usage, model_label)
                 return
             except Exception as exc:
+                usage = TokenUsage()
+                self._record_usage(usage, model_label, "failed")
                 message = f"调用内置智能体时发生未预期异常：{exc}"
                 self._set_error(title, message)
                 logger.warning(f"[{self.plugin_name}] {title} - {message}")
+                self._notify_failure(title, message, usage, model_label)
                 return
             elapsed = max(0.0, time.monotonic() - started)
             if result.confidence + 1e-9 < self._confidence_threshold:
+                self._record_usage(result.usage, model_label, "rejected")
                 logger.info(
                     f"[{self.plugin_name}] 置信度 {result.confidence:.2f} 低于阈值 "
                     f"{self._confidence_threshold:.2f}，放弃回填："
-                    f"{title} -> {result.summary()}"
+                    f"{title} -> {result.summary()}（Token：{self._usage_text(result.usage)}）"
+                )
+                self._notify_failure(
+                    title,
+                    (
+                        f"模型返回“{result.summary()}”的置信度 {result.confidence:.2f} "
+                        f"低于阈值 {self._confidence_threshold:.2f}，未回填。"
+                    ),
+                    result.usage,
+                    model_label,
+                    low_confidence=True,
                 )
                 return
             self._cache_put(cache_key, result)
@@ -545,12 +719,15 @@ class AgentRecognizeHelper(_PluginBase):
             )
         else:
             source = f"AI · {elapsed:.1f}s"
+            self._record_usage(result.usage, model_label, "success")
             logger.info(
                 f"[{self.plugin_name}] AI 识别成功：{title} -> "
                 f"{result.summary()}（置信度 {result.confidence:.2f}，"
-                f"耗时 {elapsed:.1f} 秒）"
+                f"耗时 {elapsed:.1f} 秒，Token：{self._usage_text(result.usage)}）"
             )
-        self._record_hit(title, result, source)
+        self._record_hit(title, result, source, from_cache=from_cache)
+        if not from_cache:
+            self._notify_success(title, result, elapsed, model_label)
 
     @staticmethod
     def _to_float(value: Any, default: float) -> float:
@@ -570,6 +747,280 @@ class AgentRecognizeHelper(_PluginBase):
         if len(value) <= limit:
             return value
         return value[: max(0, limit - 1)] + "…"
+
+    @staticmethod
+    def _build_stat_card(
+        label: str, value: str, icon: str, color: str, subtitle: str = ""
+    ) -> Dict[str, Any]:
+        """构建详情页单个 Token/调用统计卡片。"""
+        return {
+            "component": "VCol",
+            "props": {"cols": 12, "sm": 6, "md": 3},
+            "content": [
+                {
+                    "component": "VCard",
+                    "props": {"variant": "tonal"},
+                    "content": [
+                        {
+                            "component": "VCardText",
+                            "props": {"class": "d-flex align-center ga-3"},
+                            "content": [
+                                {
+                                    "component": "div",
+                                    "props": {
+                                        "class": "flex-grow-1",
+                                        "style": "min-width: 0;",
+                                    },
+                                    "content": [
+                                        {
+                                            "component": "span",
+                                            "props": {
+                                                "class": "text-caption text-medium-emphasis text-truncate d-block"
+                                            },
+                                            "text": label,
+                                        },
+                                        {
+                                            "component": "div",
+                                            "props": {
+                                                "class": "text-h6 text-truncate",
+                                                "title": value,
+                                            },
+                                            "text": value,
+                                        },
+                                        {
+                                            "component": "div",
+                                            "props": {
+                                                "class": "text-caption text-medium-emphasis text-truncate",
+                                                "title": subtitle or "-",
+                                            },
+                                            "text": subtitle or "-",
+                                        },
+                                    ],
+                                },
+                                {
+                                    "component": "VIcon",
+                                    "props": {
+                                        "color": color,
+                                        "size": "28",
+                                        "class": "flex-shrink-0",
+                                    },
+                                    "text": icon,
+                                },
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+
+    @staticmethod
+    def _format_number(value: Any) -> str:
+        """把 Token 数或调用次数格式化为带千分位的非负整数，缺失值显示破折号。"""
+        if value is None or isinstance(value, bool):
+            return "—"
+        try:
+            number = max(0, int(value))
+        except (TypeError, ValueError):
+            return "—"
+        return f"{number:,}"
+
+    @staticmethod
+    def _usage_values(usage: Optional[TokenUsage]) -> Tuple[int, int, int]:
+        """归一化单次 Token 用量，保证总 Token 不小于输入与输出之和。"""
+        if usage is None:
+            return 0, 0, 0
+        try:
+            input_tokens = max(0, int(getattr(usage, "input_tokens", 0) or 0))
+            output_tokens = max(0, int(getattr(usage, "output_tokens", 0) or 0))
+            total_tokens = max(0, int(getattr(usage, "total_tokens", 0) or 0))
+        except (TypeError, ValueError):
+            return 0, 0, 0
+        total_tokens = max(total_tokens, input_tokens + output_tokens)
+        return input_tokens, output_tokens, total_tokens
+
+    @classmethod
+    def _usage_text(cls, usage: Optional[TokenUsage]) -> str:
+        """生成用于日志和通知的 Token 用量文本。"""
+        input_tokens, output_tokens, total_tokens = cls._usage_values(usage)
+        if input_tokens or output_tokens or total_tokens:
+            return (
+                f"输入 {cls._format_number(input_tokens)} / "
+                f"输出 {cls._format_number(output_tokens)} / "
+                f"合计 {cls._format_number(total_tokens)}"
+            )
+        return "模型未返回 Token 用量"
+
+    @staticmethod
+    def _empty_usage_stats() -> Dict[str, Any]:
+        """返回一份全新的零值 Token 与调用统计。"""
+        return {
+            "call_count": 0,
+            "success_count": 0,
+            "rejected_count": 0,
+            "failed_count": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "total_tokens": 0,
+            "last_used_at": "",
+            "last_input_tokens": 0,
+            "last_output_tokens": 0,
+            "last_total_tokens": 0,
+            "last_model": "",
+        }
+
+    def _load_usage_stats(self) -> Dict[str, Any]:
+        """从插件数据存储加载累计 Token 与调用统计，损坏或缺失时回退为零值。"""
+        stats = self._empty_usage_stats()
+        try:
+            stored = self.get_data(USAGE_DATA_KEY)
+        except Exception as exc:
+            logger.warning(f"[{self.plugin_name}] 读取 Token 用量统计失败：{exc}")
+            return stats
+        if not isinstance(stored, dict):
+            return stats
+        int_fields = (
+            "call_count",
+            "success_count",
+            "rejected_count",
+            "failed_count",
+            "input_tokens",
+            "output_tokens",
+            "total_tokens",
+            "last_input_tokens",
+            "last_output_tokens",
+            "last_total_tokens",
+        )
+        for key in int_fields:
+            try:
+                stats[key] = max(0, int(stored.get(key) or 0))
+            except (TypeError, ValueError):
+                stats[key] = 0
+        stats["last_used_at"] = str(stored.get("last_used_at") or "")
+        stats["last_model"] = str(stored.get("last_model") or "")
+        stats["total_tokens"] = max(
+            stats["total_tokens"], stats["input_tokens"] + stats["output_tokens"]
+        )
+        stats["last_total_tokens"] = max(
+            stats["last_total_tokens"],
+            stats["last_input_tokens"] + stats["last_output_tokens"],
+        )
+        return stats
+
+    def _usage_snapshot(self) -> Dict[str, Any]:
+        """在锁保护下返回 Token 与调用统计副本，供详情页安全读取。"""
+        lock = self._usage_lock
+        if lock is None:
+            return dict(self._usage_stats or self._empty_usage_stats())
+        with lock:
+            return dict(self._usage_stats or self._empty_usage_stats())
+
+    def _record_usage(
+        self, usage: Optional[TokenUsage], model_label: str, outcome: str
+    ) -> None:
+        """累计一次真实模型调用的 Token 与结果统计，并持久化到插件数据表。"""
+        input_tokens, output_tokens, total_tokens = self._usage_values(usage)
+        lock = self._usage_lock
+        if lock is None:
+            return
+        with lock:
+            stats = dict(self._usage_stats or self._empty_usage_stats())
+            stats["call_count"] = int(stats.get("call_count") or 0) + 1
+            if outcome == "success":
+                stats["success_count"] = int(stats.get("success_count") or 0) + 1
+            elif outcome == "rejected":
+                stats["rejected_count"] = int(stats.get("rejected_count") or 0) + 1
+            else:
+                stats["failed_count"] = int(stats.get("failed_count") or 0) + 1
+            stats["input_tokens"] = int(stats.get("input_tokens") or 0) + input_tokens
+            stats["output_tokens"] = int(stats.get("output_tokens") or 0) + output_tokens
+            stats["total_tokens"] = int(stats.get("total_tokens") or 0) + total_tokens
+            stats["last_used_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            stats["last_input_tokens"] = input_tokens
+            stats["last_output_tokens"] = output_tokens
+            stats["last_total_tokens"] = total_tokens
+            stats["last_model"] = model_label
+            self._usage_stats = stats
+            try:
+                self.save_data(USAGE_DATA_KEY, stats)
+            except Exception as exc:
+                logger.warning(f"[{self.plugin_name}] 保存 Token 用量统计失败：{exc}")
+
+    def _send_notification(self, title: str, text: str) -> None:
+        """通过 MoviePilot 通知渠道发送文本通知，通知失败不影响识别流程。"""
+        try:
+            self.post_message(mtype=MessageType.Plugin, title=title, text=text)
+        except Exception as exc:
+            logger.warning(f"[{self.plugin_name}] 发送通知失败：{exc}")
+
+    def _notify_success(
+        self,
+        raw_title: str,
+        result: AIRecognitionResult,
+        elapsed: float,
+        model_label: str,
+    ) -> None:
+        """在真实 AI 调用成功回填后发送包含识别结果与 Token 用量的通知。"""
+        if not self._notify or not self._notify_on_success:
+            return
+        text = "\n".join(
+            [
+                "AI 识别成功，结果已回填给 MoviePilot。",
+                f"原始标题：{raw_title}",
+                f"识别结果：{result.summary()}",
+                f"置信度：{result.confidence:.2f}",
+                f"模型：{model_label or '未配置'}",
+                f"耗时：{elapsed:.1f} 秒",
+                f"Token：{self._usage_text(result.usage)}",
+            ]
+        )
+        self._send_notification(f"{self.plugin_name} · 识别成功", text)
+
+    def _notify_failure(
+        self,
+        raw_title: str,
+        message: str,
+        usage: Optional[TokenUsage],
+        model_label: str,
+        low_confidence: bool = False,
+    ) -> None:
+        """发送失败或低置信度跳过通知；同一标题同一原因五分钟内最多发送一次。"""
+        if not self._notify or not self._notify_on_failure:
+            return
+        now = time.monotonic()
+        throttle_key = f"{raw_title}\n{message}"
+        lock = self._failure_notify_lock
+        if lock is not None:
+            with lock:
+                times = self._failure_notify_times
+                if times is None:
+                    times = {}
+                    self._failure_notify_times = times
+                last = times.get(throttle_key)
+                if last is not None and now - last < FAILURE_NOTIFY_INTERVAL_SECONDS:
+                    return
+                if throttle_key not in times and len(times) >= 256:
+                    oldest = min(times, key=lambda key: times[key])
+                    times.pop(oldest, None)
+                times[throttle_key] = now
+        text = "\n".join(
+            [
+                (
+                    "AI 返回了结果，但置信度低于阈值，未回填给 MoviePilot。"
+                    if low_confidence
+                    else "AI 识别失败，未回填给 MoviePilot。"
+                ),
+                f"原始标题：{raw_title}",
+                f"原因：{self._truncate(message, 500)}",
+                f"模型：{model_label or '未配置'}",
+                f"Token：{self._usage_text(usage)}",
+            ]
+        )
+        title = (
+            f"{self.plugin_name} · 低置信度跳过"
+            if low_confidence
+            else f"{self.plugin_name} · 识别失败"
+        )
+        self._send_notification(title, text)
 
     @staticmethod
     def _model_label() -> str:
@@ -667,17 +1118,25 @@ class AgentRecognizeHelper(_PluginBase):
         if not isinstance(stored, dict):
             return default
         recent_raw = stored.get("recent")
-        recent: List[Dict[str, str]] = []
+        recent: List[Dict[str, Any]] = []
         if isinstance(recent_raw, list):
             for item in recent_raw[:MAX_RECENT_HITS]:
                 if not isinstance(item, dict):
                     continue
+                raw_tokens = item.get("total_tokens")
+                token_count: Optional[int] = None
+                if raw_tokens is not None and raw_tokens != "" and not isinstance(raw_tokens, bool):
+                    try:
+                        token_count = max(0, int(raw_tokens))
+                    except (TypeError, ValueError):
+                        token_count = None
                 recent.append(
                     {
                         "time": str(item.get("time") or ""),
                         "title": str(item.get("title") or ""),
                         "result": str(item.get("result") or ""),
                         "confidence": str(item.get("confidence") or ""),
+                        "total_tokens": token_count,
                         "source": str(item.get("source") or ""),
                     }
                 )
@@ -704,14 +1163,25 @@ class AgentRecognizeHelper(_PluginBase):
             }
 
     def _record_hit(
-        self, raw_title: str, result: AIRecognitionResult, source: str
+        self,
+        raw_title: str,
+        result: AIRecognitionResult,
+        source: str,
+        from_cache: bool = False,
     ) -> None:
         """把一次成功回填追加到内存和持久化历史，保存失败不影响识别结果。"""
+        token_count: Optional[int]
+        if from_cache:
+            token_count = 0
+        else:
+            _input_tokens, _output_tokens, total_tokens = self._usage_values(result.usage)
+            token_count = total_tokens if total_tokens > 0 else None
         entry = {
             "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "title": self._truncate(raw_title, 160),
             "result": result.summary(),
             "confidence": f"{result.confidence:.2f}",
+            "total_tokens": token_count,
             "source": source,
         }
         lock = self._history_lock

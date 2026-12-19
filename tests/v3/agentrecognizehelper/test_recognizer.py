@@ -66,13 +66,29 @@ class FakeLLM:
         return self.response
 
 
-def make_result(text: Optional[str] = None, content: Any = None, with_message: bool = True) -> Any:
+def make_result(
+    text: Optional[str] = None,
+    content: Any = None,
+    with_message: bool = True,
+    usage_metadata: Optional[dict] = None,
+    response_metadata: Optional[dict] = None,
+    llm_output: Optional[dict] = None,
+) -> Any:
     """构造带 message.content 或纯文本的假 LangChain 生成结果。"""
     if with_message:
-        generation = types.SimpleNamespace(message=types.SimpleNamespace(content=content if content is not None else text))
+        generation = types.SimpleNamespace(
+            message=types.SimpleNamespace(
+                content=content if content is not None else text,
+                usage_metadata=usage_metadata,
+                response_metadata=response_metadata or {},
+            )
+        )
     else:
         generation = types.SimpleNamespace(text=text)
-    return types.SimpleNamespace(generations=[[generation]])
+    result = types.SimpleNamespace(generations=[[generation]])
+    if llm_output is not None:
+        result.llm_output = llm_output
+    return result
 
 
 class FakeLLMHelper:
@@ -402,6 +418,116 @@ class BuiltInModelCallTests(unittest.TestCase):
         with self.assertRaises(recognizer.AIRecognitionError):
             asyncio.run(recognizer.request_recognition(" \r\n ", llm_helper=FakeLLMHelper))
         self.assertEqual(FakeLLMHelper.created, [])
+
+    def test_success_result_carries_message_usage_metadata(self) -> None:
+        """AI 回复的 usage_metadata 应转换为输入、输出和总 Token 并随结果返回。"""
+        FakeLLMHelper.reset(
+            response=make_result(
+                '{"name":"狂飙","year":"2023","season":1,"episode":8,"confidence":0.93}',
+                usage_metadata={
+                    "input_tokens": 1234,
+                    "output_tokens": 56,
+                    "total_tokens": 1290,
+                },
+            )
+        )
+        result = asyncio.run(
+            recognizer.request_recognition("狂飙.mkv", llm_helper=FakeLLMHelper)
+        )
+        self.assertEqual(result.usage.input_tokens, 1234)
+        self.assertEqual(result.usage.output_tokens, 56)
+        self.assertEqual(result.usage.total_tokens, 1290)
+        self.assertTrue(result.usage.has_usage())
+        self.assertEqual(
+            result.usage.as_dict(),
+            {"input_tokens": 1234, "output_tokens": 56, "total_tokens": 1290},
+        )
+
+    def test_usage_falls_back_to_generated_llm_output(self) -> None:
+        """回复没有 usage_metadata 时，从生成批次的 llm_output.token_usage 提取。"""
+        FakeLLMHelper.reset(
+            response=make_result(
+                '{"name":"三体","year":"2023"}',
+                usage_metadata=None,
+                llm_output={
+                    "token_usage": {
+                        "prompt_tokens": 800,
+                        "completion_tokens": 120,
+                        "total_tokens": 920,
+                    }
+                },
+            )
+        )
+        result = asyncio.run(
+            recognizer.request_recognition("三体.mkv", llm_helper=FakeLLMHelper)
+        )
+        self.assertEqual(result.usage.as_dict(), {"input_tokens": 800, "output_tokens": 120, "total_tokens": 920})
+
+    def test_message_usage_takes_priority_over_generated_usage(self) -> None:
+        """同时存在批次统计与回复统计时，优先采用更具体的回复用量。"""
+        FakeLLMHelper.reset(
+            response=make_result(
+                '{"name":"Lost","year":"2004"}',
+                usage_metadata={"input_tokens": 321, "output_tokens": 45, "total_tokens": 366},
+                llm_output={
+                    "token_usage": {
+                        "prompt_tokens": 10,
+                        "completion_tokens": 2,
+                        "total_tokens": 12,
+                    }
+                },
+            )
+        )
+        result = asyncio.run(
+            recognizer.request_recognition("Lost.mkv", llm_helper=FakeLLMHelper)
+        )
+        self.assertEqual(result.usage.as_dict(), {"input_tokens": 321, "output_tokens": 45, "total_tokens": 366})
+
+    def test_extract_token_usage_handles_provider_shapes(self) -> None:
+        """兼容仅上报输入/输出、仅上报 total 或缺失统计的供应商响应。"""
+        only_io = types.SimpleNamespace(
+            usage_metadata={"input_tokens": 50, "output_tokens": 7}
+        )
+        self.assertEqual(
+            recognizer.extract_token_usage(only_io).as_dict(),
+            {"input_tokens": 50, "output_tokens": 7, "total_tokens": 57},
+        )
+        only_total = types.SimpleNamespace(
+            response_metadata={"token_usage": {"total_tokens": 100}}
+        )
+        self.assertEqual(
+            recognizer.extract_token_usage(only_total).as_dict(),
+            {"input_tokens": 0, "output_tokens": 0, "total_tokens": 100},
+        )
+        nested_usage = types.SimpleNamespace(
+            response_metadata={"usage": {"input_tokens": 12, "output_tokens": 3}}
+        )
+        self.assertEqual(
+            recognizer.extract_token_usage(nested_usage).as_dict(),
+            {"input_tokens": 12, "output_tokens": 3, "total_tokens": 15},
+        )
+        self.assertEqual(
+            recognizer.extract_token_usage(types.SimpleNamespace()).as_dict(),
+            {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0},
+        )
+        self.assertFalse(recognizer.extract_token_usage(None).has_usage())
+
+    def test_invalid_output_and_empty_candidates_keep_consumed_usage_on_error(self) -> None:
+        """模型已消耗 Token 但回复无效时，错误对象仍携带用量供统计和失败通知。"""
+        usage = {"input_tokens": 100, "output_tokens": 20, "total_tokens": 120}
+        FakeLLMHelper.reset(response=make_result("这不是 JSON", usage_metadata=usage))
+        with self.assertRaises(recognizer.AIRecognitionError) as context:
+            asyncio.run(recognizer.request_recognition("坏回复.mkv", llm_helper=FakeLLMHelper))
+        self.assertEqual(context.exception.usage.as_dict(), usage)
+
+        empty = types.SimpleNamespace(
+            generations=[],
+            llm_output={"token_usage": {"prompt_tokens": 30, "completion_tokens": 0, "total_tokens": 30}},
+        )
+        FakeLLMHelper.reset(response=empty)
+        with self.assertRaises(recognizer.AIRecognitionError) as context:
+            asyncio.run(recognizer.request_recognition("空候选.mkv", llm_helper=FakeLLMHelper))
+        self.assertEqual(context.exception.usage.as_dict(), {"input_tokens": 30, "output_tokens": 0, "total_tokens": 30})
 
     def test_default_client_imports_host_llmhelper_lazily(self) -> None:
         """未注入 llm_helper 时从 MoviePilot 的 app.agent.llm.helper 导入真实入口。"""

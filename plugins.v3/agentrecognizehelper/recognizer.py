@@ -15,7 +15,7 @@ import math
 import re
 import threading
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 # 默认系统提示词：要求模型只返回一个可校验的 JSON 对象，并明确把文件名视为不可信数据。
 DEFAULT_PROMPT = """You are the filename recognition engine for MoviePilot's media organization pipeline.
@@ -62,8 +62,34 @@ _NULL_WORDS = frozenset(
 )
 
 
+@dataclass(frozen=True)
+class TokenUsage:
+    """保存一次模型调用上报的输入、输出与总 Token 数。"""
+
+    input_tokens: int = 0
+    output_tokens: int = 0
+    total_tokens: int = 0
+
+    def has_usage(self) -> bool:
+        """判断模型或上游是否上报了任何非零 Token 用量。"""
+        return self.input_tokens > 0 or self.output_tokens > 0 or self.total_tokens > 0
+
+    def as_dict(self) -> Dict[str, int]:
+        """返回适合持久化和通知展示的普通字典。"""
+        return {
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "total_tokens": self.total_tokens,
+        }
+
+
 class AIRecognitionError(RuntimeError):
     """表示内置智能体调用失败、超时或返回内容无法形成有效识别结果。"""
+
+    def __init__(self, message: str, usage: Optional[TokenUsage] = None) -> None:
+        """保存错误原因以及本次已消耗但可能无法形成结果的 Token 用量。"""
+        super().__init__(message)
+        self.usage = usage or TokenUsage()
 
 
 @dataclass(frozen=True)
@@ -75,6 +101,7 @@ class AIRecognitionResult:
     season: Optional[int]
     episode: Optional[int]
     confidence: float
+    usage: TokenUsage = TokenUsage()
 
     def summary(self) -> str:
         """返回适合日志与详情页展示的简短识别结果。"""
@@ -235,7 +262,100 @@ def normalize_confidence(value: Any) -> float:
     return min(1.0, max(0.0, number))
 
 
-def normalize_recognition_payload(payload: Any) -> AIRecognitionResult:
+def _usage_lookup_int(source: Any, key: str) -> Optional[int]:
+    """从字典或对象字段中安全读取非负整数 Token 统计。"""
+    if source is None:
+        return None
+    if isinstance(source, dict):
+        value = source.get(key)
+    else:
+        value = getattr(source, key, None)
+        if value is None and hasattr(source, "get"):
+            try:
+                value = source.get(key)
+            except Exception:
+                value = None
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return max(number, 0)
+
+
+def _usage_from_response(response: Any) -> TokenUsage:
+    """从 LangChain 响应、LLMResult 或其元数据中提取标准化 Token 用量。"""
+    if response is None:
+        return TokenUsage()
+    usage_metadata = getattr(response, "usage_metadata", None)
+    if usage_metadata is None and hasattr(response, "get"):
+        try:
+            usage_metadata = response.get("usage_metadata")
+        except Exception:
+            usage_metadata = None
+    response_metadata = getattr(response, "response_metadata", None)
+    if not response_metadata:
+        response_metadata = getattr(response, "llm_output", None)
+    token_usage: Any = None
+    for key in ("token_usage", "usage", "usage_metadata"):
+        candidate = _usage_field(response_metadata, key)
+        if candidate:
+            token_usage = candidate
+            break
+    input_tokens = (
+        _usage_lookup_int(usage_metadata, "input_tokens")
+        or _usage_lookup_int(token_usage, "input_tokens")
+        or _usage_lookup_int(token_usage, "prompt_tokens")
+        or 0
+    )
+    output_tokens = (
+        _usage_lookup_int(usage_metadata, "output_tokens")
+        or _usage_lookup_int(token_usage, "output_tokens")
+        or _usage_lookup_int(token_usage, "completion_tokens")
+        or 0
+    )
+    total_tokens = (
+        _usage_lookup_int(usage_metadata, "total_tokens")
+        or _usage_lookup_int(token_usage, "total_tokens")
+        or 0
+    )
+    # 某些供应商只给输入/输出或只给 total；优先保留真实上报值并补齐缺失项。
+    total_tokens = max(total_tokens, input_tokens + output_tokens)
+    return TokenUsage(
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        total_tokens=total_tokens,
+    )
+
+
+def _usage_field(source: Any, key: str) -> Any:
+    """从响应元数据字典或对象中读取一个字段。"""
+    if source is None:
+        return None
+    if isinstance(source, dict):
+        return source.get(key)
+    value = getattr(source, key, None)
+    if value is None and hasattr(source, "get"):
+        try:
+            value = source.get(key)
+        except Exception:
+            value = None
+    return value
+
+
+def extract_token_usage(generated: Any, completion: Any = None) -> TokenUsage:
+    """从生成批次与首个回复中提取 Token 用量，优先采用回复自身携带的统计。"""
+    usage = _usage_from_response(generated)
+    completion_usage = _usage_from_response(completion)
+    if completion_usage.has_usage():
+        usage = completion_usage
+    return usage
+
+
+def normalize_recognition_payload(
+    payload: Any, usage: Optional[TokenUsage] = None
+) -> AIRecognitionResult:
     """把模型 JSON 对象转换为经过范围校验的识别结果。"""
     if not isinstance(payload, dict):
         raise ValueError("模型返回的 JSON 不是对象")
@@ -250,6 +370,7 @@ def normalize_recognition_payload(payload: Any) -> AIRecognitionResult:
         season=season,
         episode=episode,
         confidence=confidence,
+        usage=usage or TokenUsage(),
     )
 
 
@@ -286,16 +407,19 @@ def _fallback_extract_text(content: Any) -> str:
     return ""
 
 
-def _extract_response_text(generated: Any, llm_helper: Any) -> str:
-    """从 LangChain 生成结果中取出首个候选的纯文本内容。"""
+def _extract_response_text(generated: Any, llm_helper: Any) -> Tuple[str, TokenUsage]:
+    """从 LangChain 生成结果中取出首个候选的纯文本内容及本次 Token 用量。"""
     try:
         generation = generated.generations[0][0]
     except (AttributeError, IndexError, KeyError, TypeError) as exc:
-        raise AIRecognitionError("内置智能体未返回候选结果") from exc
+        raise AIRecognitionError(
+            "内置智能体未返回候选结果", usage=extract_token_usage(generated)
+        ) from exc
     completion = getattr(generation, "message", None)
+    usage = extract_token_usage(generated, completion)
     if completion is None:
         text = getattr(generation, "text", "")
-        return str(text or "").strip()
+        return str(text or "").strip(), usage
     content = getattr(completion, "content", completion)
     extractor = getattr(llm_helper, "extract_text_content", None)
     if callable(extractor):
@@ -305,7 +429,7 @@ def _extract_response_text(generated: Any, llm_helper: Any) -> str:
             text = _fallback_extract_text(content)
     else:
         text = _fallback_extract_text(content)
-    return str(text or "").strip()
+    return str(text or "").strip(), usage
 
 
 async def request_recognition(
@@ -367,14 +491,16 @@ async def request_recognition(
                 except Exception:
                     pass
 
-    text = _extract_response_text(generated, llm_helper)
+    text, usage = _extract_response_text(generated, llm_helper)
     if not text:
-        raise AIRecognitionError("模型未返回有效文本，可能触发了安全审查或上游异常")
+        raise AIRecognitionError(
+            "模型未返回有效文本，可能触发了安全审查或上游异常", usage=usage
+        )
     try:
         payload = extract_json_object(text)
-        return normalize_recognition_payload(payload)
+        return normalize_recognition_payload(payload, usage=usage)
     except ValueError as exc:
-        raise AIRecognitionError(f"模型返回内容无法解析：{exc}") from exc
+        raise AIRecognitionError(f"模型返回内容无法解析：{exc}", usage=usage) from exc
 
 
 def _run_async_compatible(awaitable: Any) -> Any:

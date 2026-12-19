@@ -117,6 +117,7 @@ class FakePluginBase:
     """模拟插件基类的数据存取；使用类级存储模拟重载后的持久化数据。"""
 
     data_store: Dict[str, Any] = {}
+    notifications: List[Dict[str, Any]] = []
 
     def get_data(self, key: str, plugin_id: Optional[str] = None) -> Any:
         """从共享假数据表读取深拷贝，模拟数据库反序列化。"""
@@ -125,6 +126,10 @@ class FakePluginBase:
     def save_data(self, key: str, value: Any, plugin_id: Optional[str] = None) -> None:
         """向共享假数据表写入深拷贝。"""
         self.data_store[key] = copy.deepcopy(value)
+
+    def post_message(self, **kwargs: Any) -> None:
+        """记录插件通过宿主通知渠道发送的消息。"""
+        self.notifications.append(copy.deepcopy(kwargs))
 
 
 class AgentRecognizeHelperPluginTests(unittest.TestCase):
@@ -157,6 +162,13 @@ class AgentRecognizeHelperPluginTests(unittest.TestCase):
             NameRecognize = "name.recognize"
 
         schema_types.ChainEventType = FakeChainEventType
+
+        class FakeMessageType:
+            """提供插件通知使用的消息场景枚举成员。"""
+
+            Plugin = "插件"
+
+        schema_types.MessageType = FakeMessageType
         sdk = types.ModuleType("app.sdk")
         sdk.__path__ = []
         config_module = types.ModuleType("app.sdk.config")
@@ -192,6 +204,7 @@ class AgentRecognizeHelperPluginTests(unittest.TestCase):
         cls.plugin_cls = cls.plugin_module.AgentRecognizeHelper
         cls.result_cls = cls.plugin_module.AIRecognitionResult
         cls.error_cls = cls.plugin_module.AIRecognitionError
+        cls.token_cls = cls.plugin_module.TokenUsage
         cls.event_type = FakeChainEventType.NameRecognize
         cls.original_recognize_filename = cls.plugin_module.recognize_filename
 
@@ -213,6 +226,7 @@ class AgentRecognizeHelperPluginTests(unittest.TestCase):
         self.manager.reset()
         self.fake_logger.clear()
         FakePluginBase.data_store.clear()
+        FakePluginBase.notifications.clear()
         self.fake_settings.LLM_PROVIDER = "deepseek"
         self.fake_settings.LLM_MODEL = "deepseek-chat"
         self.calls: List[Dict[str, Any]] = []
@@ -249,6 +263,7 @@ class AgentRecognizeHelperPluginTests(unittest.TestCase):
         season: Optional[int] = 1,
         episode: Optional[int] = 8,
         confidence: float = 0.93,
+        usage: Any = None,
     ) -> Any:
         """构造一个预设的 AI 识别结果。"""
         return self.result_cls(
@@ -257,6 +272,7 @@ class AgentRecognizeHelperPluginTests(unittest.TestCase):
             season=season,
             episode=episode,
             confidence=confidence,
+            usage=usage or self.token_cls(),
         )
 
     def _init(self, rules: Optional[Dict[str, Any]] = None, enabled: bool = True) -> None:
@@ -506,10 +522,25 @@ class AgentRecognizeHelperPluginTests(unittest.TestCase):
         self.assertEqual(self.plugin._timeout, 300.0)
         self.assertEqual(self.plugin._confidence_threshold, 0.0)
         self.assertEqual(self.plugin._prompt, self.plugin_module.DEFAULT_PROMPT)
-        self._init({"timeout": "5", "confidence_threshold": "2", "prompt": "  自定义  "})
+        self.assertFalse(self.plugin._notify)
+        self.assertTrue(self.plugin._notify_on_success)
+        self.assertFalse(self.plugin._notify_on_failure)
+        self._init(
+            {
+                "timeout": "5",
+                "confidence_threshold": "2",
+                "prompt": "  自定义  ",
+                "notify": True,
+                "notify_success": False,
+                "notify_failure": True,
+            }
+        )
         self.assertEqual(self.plugin._timeout, 10.0)
         self.assertEqual(self.plugin._confidence_threshold, 1.0)
         self.assertEqual(self.plugin._prompt, "自定义")
+        self.assertTrue(self.plugin._notify)
+        self.assertFalse(self.plugin._notify_on_success)
+        self.assertTrue(self.plugin._notify_on_failure)
         self._init({"timeout": "abc", "confidence_threshold": "nan", "prompt": "有效提示词"})
         self.assertEqual(self.plugin._timeout, 120.0)
         self.assertEqual(self.plugin._confidence_threshold, 0.6)
@@ -563,32 +594,51 @@ class AgentRecognizeHelperPluginTests(unittest.TestCase):
             self.assertEqual(data["episode"], 8)
             self.assertEqual(plugin._history_snapshot()["total_hits"], 1)
             self.assertEqual(plugin._cache_count(), 1)
+            self.assertEqual(plugin._usage_snapshot()["call_count"], 1)
+            self.assertEqual(plugin._usage_snapshot()["success_count"], 1)
             self.assertTrue(
                 any("保存识别历史失败" in message for _l, message in self.fake_logger.messages)
+            )
+            self.assertTrue(
+                any("保存 Token 用量统计失败" in message for _l, message in self.fake_logger.messages)
             )
         finally:
             plugin.stop_service()
 
     def test_form_defaults_are_valid_vuetify_json(self) -> None:
-        """默认配置表单可序列化，包含启停、超时、置信度、提示词与使用说明。"""
+        """默认配置表单可序列化，包含启停、超时、置信度、通知开关、提示词与说明。"""
         form, defaults = self.plugin.get_form()
         serialized = json.dumps(form, ensure_ascii=False)
         for component in ('"VForm"', '"VSwitch"', '"VTextField"', '"VTextarea"'):
             self.assertIn(component, serialized)
-        for model in ('"model": "enabled"', '"model": "timeout"', '"model": "confidence_threshold"', '"model": "prompt"'):
+        for model in (
+            '"model": "enabled"',
+            '"model": "timeout"',
+            '"model": "confidence_threshold"',
+            '"model": "notify"',
+            '"model": "notify_success"',
+            '"model": "notify_failure"',
+            '"model": "prompt"',
+        ):
             self.assertIn(model, serialized)
         self.assertFalse(defaults["enabled"])
         self.assertEqual(defaults["timeout"], 120.0)
         self.assertEqual(defaults["confidence_threshold"], 0.6)
         self.assertEqual(defaults["prompt"], self.plugin_module.DEFAULT_PROMPT)
+        self.assertFalse(defaults["notify"])
+        self.assertTrue(defaults["notify_success"])
+        self.assertFalse(defaults["notify_failure"])
         self.assertIn("MoviePilot 系统智能助手", serialized)
+        self.assertIn("Token", serialized)
 
     def test_history_table_keeps_metadata_columns_on_single_line(self) -> None:
-        """详情页表格固定时间、置信度、来源列宽并禁止其换行，标题和结果列均衡换行。"""
+        """详情页表格固定元数据列宽并单行显示，标题、结果列均衡换行，Token 右对齐。"""
         self._init()
         data = {"title": "一个很长很长的原始文件名.S01E08.2160p.WEB-DL.mkv"}
         self.next_result = self.make_result(
-            name="一个比较长的标准片名：副标题", confidence=0.91
+            name="一个比较长的标准片名：副标题",
+            confidence=0.91,
+            usage=self.token_cls(1234, 56, 1290),
         )
         self.plugin.recognize(FakeEvent(data))
         page = self.plugin.get_page()
@@ -603,12 +653,15 @@ class AgentRecognizeHelperPluginTests(unittest.TestCase):
         header_styles = [cell["props"]["style"] for cell in headers]
         self.assertIn("width: 188px", header_styles[0])
         self.assertIn("white-space: nowrap", header_styles[0])
-        self.assertIn("width: 34%", header_styles[1])
-        self.assertIn("width: 34%", header_styles[2])
+        self.assertIn("width: 30%", header_styles[1])
+        self.assertIn("width: 30%", header_styles[2])
         self.assertIn("width: 88px", header_styles[3])
         self.assertIn("text-align: center", header_styles[3])
-        self.assertIn("width: 112px", header_styles[4])
-        self.assertIn("white-space: nowrap", header_styles[4])
+        self.assertIn("width: 92px", header_styles[4])
+        self.assertIn("text-align: right", header_styles[4])
+        self.assertEqual(headers[4]["text"], "Token")
+        self.assertIn("width: 112px", header_styles[5])
+        self.assertIn("white-space: nowrap", header_styles[5])
 
         cells = table["content"][1]["content"][0]["content"]
         cell_styles = [cell["props"]["style"] for cell in cells]
@@ -619,8 +672,214 @@ class AgentRecognizeHelperPluginTests(unittest.TestCase):
         self.assertIn("white-space: nowrap", cell_styles[3])
         self.assertIn("text-align: center", cell_styles[3])
         self.assertIn("white-space: nowrap", cell_styles[4])
+        self.assertIn("text-align: right", cell_styles[4])
+        self.assertEqual(cells[4]["text"], "1,290")
+        self.assertIn("white-space: nowrap", cell_styles[5])
+        self.assertEqual(cells[5]["text"].startswith("AI · "), True)
         self.assertEqual(cells[1]["props"]["title"], data["title"])
         self.assertIn("一个比较长的标准片名", cells[2]["text"])
+
+    def test_token_usage_and_call_statistics_accumulate_persist_and_render(self) -> None:
+        """Token 与调用结果分类累计、缓存不重复计费、失败已消耗用量仍入账并可跨重载恢复。"""
+        config = {"enabled": True}
+        self.plugin.init_plugin(config)
+
+        self.next_result = self.make_result(
+            "狂飙", "2023", 1, 8, 0.93, self.token_cls(1234, 56, 1290)
+        )
+        self.plugin.recognize(FakeEvent({"title": "甲.S01E01.mkv"}))
+
+        self.next_result = self.make_result(
+            "三体", "2023", 1, 2, 0.90, self.token_cls(2000, 300, 2300)
+        )
+        self.plugin.recognize(FakeEvent({"title": "乙.S01E02.mkv"}))
+
+        cached = {"title": "甲.S01E01.mkv"}
+        self.plugin.recognize(FakeEvent(cached))
+        self.assertEqual(cached["name"], "狂飙")
+
+        self.next_result = self.make_result(
+            "可能的片名", "2024", 1, 1, 0.40, self.token_cls(80, 10, 90)
+        )
+        rejected = {"title": "丙.S01E01.mkv"}
+        self.plugin.recognize(FakeEvent(rejected))
+        self.assertNotIn("name", rejected)
+
+        self.next_error = self.error_cls(
+            "模型返回内容无法解析：bad json", usage=self.token_cls(400, 25, 425)
+        )
+        failed = {"title": "丁.mkv"}
+        self.plugin.recognize(FakeEvent(failed))
+        self.assertNotIn("name", failed)
+
+        stats = self.plugin._usage_snapshot()
+        self.assertEqual(stats["call_count"], 4)
+        self.assertEqual(stats["success_count"], 2)
+        self.assertEqual(stats["rejected_count"], 1)
+        self.assertEqual(stats["failed_count"], 1)
+        self.assertEqual(stats["input_tokens"], 3714)
+        self.assertEqual(stats["output_tokens"], 391)
+        self.assertEqual(stats["total_tokens"], 4105)
+        self.assertEqual(stats["last_input_tokens"], 400)
+        self.assertEqual(stats["last_output_tokens"], 25)
+        self.assertEqual(stats["last_total_tokens"], 425)
+        self.assertEqual(stats["last_model"], "deepseek / deepseek-chat")
+        self.assertTrue(stats["last_used_at"])
+        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(self.plugin._cache_count(), 2)
+        self.assertEqual(
+            FakePluginBase.data_store[self.plugin_module.USAGE_DATA_KEY], stats
+        )
+
+        history = self.plugin._history_snapshot()
+        self.assertEqual(history["total_hits"], 3)
+        self.assertEqual(history["recent"][0]["title"], "甲.S01E01.mkv")
+        self.assertEqual(history["recent"][0]["source"], "缓存")
+        self.assertEqual(history["recent"][0]["total_tokens"], 0)
+        self.assertEqual(history["recent"][1]["total_tokens"], 2300)
+        self.assertEqual(history["recent"][2]["total_tokens"], 1290)
+
+        page_text = self._page_text(self.plugin.get_page())
+        self.assertIn("Token 用量与调用统计", page_text)
+        self.assertIn("4,105", page_text)
+        self.assertIn("输入 3,714 · 输出 391", page_text)
+        self.assertIn("成功 2 · 跳过 1 · 失败 1", page_text)
+        self.assertIn("425", page_text)
+        self.assertIn("2,300", page_text)
+        self.assertIn("1,290", page_text)
+
+        reloaded = self.plugin_cls()
+        try:
+            reloaded.init_plugin(config)
+            self.assertEqual(reloaded._usage_snapshot(), stats)
+            self.assertEqual(reloaded._history_snapshot()["total_hits"], 3)
+            self.assertEqual(reloaded._cache_count(), 0)
+        finally:
+            reloaded.stop_service()
+
+    def test_success_notification_contains_result_model_latency_and_tokens(self) -> None:
+        """真实 AI 调用成功回填后发送通知；缓存命中不重复通知。"""
+        self._init({"notify": True, "notify_success": True, "notify_failure": False})
+        self.next_result = self.make_result(
+            "狂飙", "2023", 1, 8, 0.93, self.token_cls(1234, 56, 1290)
+        )
+        title = "【站点】狂飙.S01E08.2160p.mkv"
+        self.plugin.recognize(FakeEvent({"title": title}))
+        self.assertEqual(len(FakePluginBase.notifications), 1)
+        message = FakePluginBase.notifications[0]
+        self.assertEqual(message["title"], "智能体辅助识别 · 识别成功")
+        self.assertEqual(set(message), {"mtype", "title", "text"})
+        self.assertEqual(message["mtype"], "插件")
+        text = message["text"]
+        self.assertIn("AI 识别成功，结果已回填给 MoviePilot。", text)
+        self.assertIn(f"原始标题：{title}", text)
+        self.assertIn("识别结果：狂飙 (2023) S01E08", text)
+        self.assertIn("置信度：0.93", text)
+        self.assertIn("模型：deepseek / deepseek-chat", text)
+        self.assertRegex(text, r"耗时：\d+\.\d 秒")
+        self.assertIn("Token：输入 1,234 / 输出 56 / 合计 1,290", text)
+
+        self.plugin.recognize(FakeEvent({"title": title}))
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(len(FakePluginBase.notifications), 1)
+        self.assertEqual(self.plugin._usage_snapshot()["call_count"], 1)
+
+    def test_notification_master_and_channel_switches_are_respected(self) -> None:
+        """总开关关闭时不通知；只开启失败通知时成功不通知，失败才通知。"""
+        self._init()
+        self.next_result = self.make_result(usage=self.token_cls(10, 2, 12))
+        self.plugin.recognize(FakeEvent({"title": "总开关关闭.mkv"}))
+        self.assertEqual(FakePluginBase.notifications, [])
+
+        self._init({"notify": True, "notify_success": False, "notify_failure": False})
+        self.plugin.recognize(FakeEvent({"title": "两个渠道都关闭-success.mkv"}))
+        self.next_error = self.error_cls("上游失败")
+        self.plugin.recognize(FakeEvent({"title": "两个渠道都关闭-failure.mkv"}))
+        self.assertEqual(FakePluginBase.notifications, [])
+
+        self._init({"notify": True, "notify_success": False, "notify_failure": True})
+        self.next_error = None
+        self.next_result = self.make_result("成功片名", "2024", None, None, 0.95)
+        success_event = {"title": "仅失败通知-成功.mkv"}
+        self.plugin.recognize(FakeEvent(success_event))
+        self.assertEqual(success_event["name"], "成功片名")
+        self.assertEqual(FakePluginBase.notifications, [])
+        self.next_error = self.error_cls("上游失败")
+        self.plugin.recognize(FakeEvent({"title": "仅失败通知-失败.mkv"}))
+        self.assertEqual(len(FakePluginBase.notifications), 1)
+        self.assertEqual(
+            FakePluginBase.notifications[0]["title"], "智能体辅助识别 · 识别失败"
+        )
+
+    def test_failure_and_low_confidence_notifications_are_throttled_and_include_tokens(self) -> None:
+        """失败与低置信度通知含原因和 Token；同一失败五分钟内只通知一次但用量照常累计。"""
+        self._init({"notify": True, "notify_success": False, "notify_failure": True})
+        self.next_error = self.error_cls(
+            "调用内置智能体超时（120 秒）", usage=self.token_cls(100, 20, 120)
+        )
+        first = {"title": "坏文件.mkv"}
+        self.plugin.recognize(FakeEvent(first))
+        self.plugin.recognize(FakeEvent(first))
+        self.assertEqual(len(FakePluginBase.notifications), 1)
+        failed_message = FakePluginBase.notifications[0]
+        self.assertEqual(failed_message["title"], "智能体辅助识别 · 识别失败")
+        self.assertIn("AI 识别失败，未回填给 MoviePilot。", failed_message["text"])
+        self.assertIn("原始标题：坏文件.mkv", failed_message["text"])
+        self.assertIn("原因：调用内置智能体超时（120 秒）", failed_message["text"])
+        self.assertIn("模型：deepseek / deepseek-chat", failed_message["text"])
+        self.assertIn("Token：输入 100 / 输出 20 / 合计 120", failed_message["text"])
+        stats = self.plugin._usage_snapshot()
+        self.assertEqual(stats["call_count"], 2)
+        self.assertEqual(stats["failed_count"], 2)
+        self.assertEqual(stats["total_tokens"], 240)
+
+        self.plugin.recognize(FakeEvent({"title": "另一个坏文件.mkv"}))
+        self.assertEqual(len(FakePluginBase.notifications), 2)
+
+        self.next_error = None
+        self.next_result = self.make_result(
+            "猜测片名", "2024", 1, 2, 0.40, self.token_cls(50, 5, 55)
+        )
+        low = {"title": "低置信度文件.mkv"}
+        self.plugin.recognize(FakeEvent(low))
+        self.assertNotIn("name", low)
+        self.assertEqual(len(FakePluginBase.notifications), 3)
+        low_message = FakePluginBase.notifications[-1]
+        self.assertEqual(low_message["title"], "智能体辅助识别 · 低置信度跳过")
+        self.assertIn("置信度 0.40 低于阈值 0.60，未回填", low_message["text"])
+        self.assertIn("猜测片名 (2024) S01E02", low_message["text"])
+        self.assertIn("Token：输入 50 / 输出 5 / 合计 55", low_message["text"])
+        stats = self.plugin._usage_snapshot()
+        self.assertEqual(stats["call_count"], 4)
+        self.assertEqual(stats["failed_count"], 3)
+        self.assertEqual(stats["rejected_count"], 1)
+        self.assertEqual(stats["input_tokens"], 350)
+        self.assertEqual(stats["output_tokens"], 65)
+        self.assertEqual(stats["total_tokens"], 415)
+
+    def test_notification_delivery_failure_does_not_break_recognition(self) -> None:
+        """通知渠道抛异常只记录警告，识别结果、Token 统计与历史均不受影响。"""
+        self._init({"notify": True, "notify_success": True})
+        self.next_result = self.make_result(
+            "狂飙", "2023", 1, 8, 0.93, self.token_cls(20, 5, 25)
+        )
+
+        def broken_post_message(**kwargs: Any) -> None:
+            """模拟 MoviePilot 通知渠道暂时不可用。"""
+            raise RuntimeError("通知渠道不可用")
+
+        self.plugin.post_message = broken_post_message
+        data = {"title": "通知失败但识别成功.mkv"}
+        self.plugin.recognize(FakeEvent(data))
+        self.assertEqual(data["name"], "狂飙")
+        self.assertEqual(self.plugin._usage_snapshot()["total_tokens"], 25)
+        self.assertEqual(self.plugin._history_snapshot()["total_hits"], 1)
+        self.assertTrue(
+            any(
+                level == "warning" and "发送通知失败" in message
+                for level, message in self.fake_logger.messages
+            )
+        )
 
     def test_page_reports_disabled_state_and_missing_model_warning(self) -> None:
         """未启用时显示停用提示；模型未配置时显示警告但仍安全返回页面。"""
