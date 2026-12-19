@@ -111,6 +111,7 @@ class FakeSettings:
 
     LLM_PROVIDER = "deepseek"
     LLM_MODEL = "deepseek-chat"
+    RECOGNIZE_PLUGIN_FIRST = False
 
 
 class FakePluginBase:
@@ -229,6 +230,7 @@ class AgentRecognizeHelperPluginTests(unittest.TestCase):
         FakePluginBase.notifications.clear()
         self.fake_settings.LLM_PROVIDER = "deepseek"
         self.fake_settings.LLM_MODEL = "deepseek-chat"
+        self.fake_settings.RECOGNIZE_PLUGIN_FIRST = False
         self.calls: List[Dict[str, Any]] = []
         self.next_result: Any = self.make_result()
         self.next_error: Optional[BaseException] = None
@@ -630,6 +632,7 @@ class AgentRecognizeHelperPluginTests(unittest.TestCase):
         self.assertFalse(defaults["notify_failure"])
         self.assertIn("MoviePilot 系统智能助手", serialized)
         self.assertIn("Token", serialized)
+        self.assertIn("优先使用辅助识别", serialized)
 
     def test_history_table_keeps_metadata_columns_on_single_line(self) -> None:
         """详情页表格固定元数据列宽并单行显示，标题、结果列均衡换行，Token 右对齐。"""
@@ -880,6 +883,50 @@ class AgentRecognizeHelperPluginTests(unittest.TestCase):
                 for level, message in self.fake_logger.messages
             )
         )
+
+    def test_plugin_first_mode_blocks_ai_until_native_first_is_restored(self) -> None:
+        """MoviePilot 开启插件优先时拒绝抢先调用 AI；关闭后无需重载即可恢复原生失败兜底。"""
+        self.fake_settings.RECOGNIZE_PLUGIN_FIRST = True
+        self._init({"notify": True, "notify_success": True, "notify_failure": True})
+        self.assertTrue(self.plugin.get_state())
+        self.assertTrue(
+            any(
+                level == "warning"
+                and "RECOGNIZE_PLUGIN_FIRST" in message
+                and "不会抢先调用 AI" in message
+                for level, message in self.fake_logger.messages
+            )
+        )
+        data = {"title": "Pirates of the Caribbean 2003 2160p.mkv"}
+        self.plugin.recognize(FakeEvent(data))
+        self.assertEqual(data, {"title": "Pirates of the Caribbean 2003 2160p.mkv"})
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.plugin._cache_count(), 0)
+        self.assertEqual(self.plugin._history_snapshot()["total_hits"], 0)
+        self.assertEqual(self.plugin._usage_snapshot()["call_count"], 0)
+        self.assertEqual(FakePluginBase.notifications, [])
+        page_text = self._page_text(self.plugin.get_page())
+        self.assertIn("检测到 MoviePilot 已开启“优先使用辅助识别”", page_text)
+        self.assertIn("插件已暂停调用 AI", page_text)
+
+        self.fake_settings.RECOGNIZE_PLUGIN_FIRST = False
+        fallback = {"title": "原生识别失败后的兜底.mkv"}
+        self.plugin.recognize(FakeEvent(fallback))
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(fallback["name"], "狂飙")
+        self.assertEqual(self.plugin._usage_snapshot()["call_count"], 1)
+        self.assertEqual(self.plugin._history_snapshot()["total_hits"], 1)
+
+    def test_plugin_first_setting_accepts_runtime_boolean_and_string_values(self) -> None:
+        """运行时开关兼容布尔值与常见环境变量字符串写法。"""
+        for value in (True, 1, "true", " TRUE ", "1", "yes", "on"):
+            with self.subTest(value=value):
+                self.fake_settings.RECOGNIZE_PLUGIN_FIRST = value
+                self.assertTrue(self.plugin._plugin_first_enabled())
+        for value in (False, 0, None, "", "false", "0", "off", "no"):
+            with self.subTest(value=value):
+                self.fake_settings.RECOGNIZE_PLUGIN_FIRST = value
+                self.assertFalse(self.plugin._plugin_first_enabled())
 
     def test_page_reports_disabled_state_and_missing_model_warning(self) -> None:
         """未启用时显示停用提示；模型未配置时显示警告但仍安全返回页面。"""

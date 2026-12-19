@@ -4,7 +4,7 @@
 
 - 插件 ID：`AgentRecognizeHelper`
 - 插件名称：智能体辅助识别
-- 插件版本：`1.1.0`
+- 插件版本：`1.1.1`
 - 运行环境：MoviePilot v3（包索引声明 `>=3.0.0`）
 - UI 模式：Vuetify JSON，无需前端构建
 - 额外依赖：无。直接复用 MoviePilot 已安装的 `LLMHelper`、LangChain 消息组件与系统模型配置
@@ -12,6 +12,8 @@
 - 外部行为：模型调用只向已配置的内置模型发起一次文本补全请求；开启通知后仅通过 MoviePilot 的 `post_message` 使用你已配置的通知渠道。不调用其他网站，不执行模型给出的指令，不直接改名、移动、删除或改写任何文件
 
 > 这里的“直接调用内置智能体”是指：在整理回调中通过宿主的 `LLMHelper.get_llm(streaming=False)` 使用 **MoviePilot 系统智能助手背后的同一个模型配置**，完成一次结构化的文件名识别。它不会启动带工具的完整聊天 Agent 会话，也不会让模型调用 MoviePilot 工具；这样识别结果可校验、耗时相对可控，也不会在整理线程里产生额外副作用。
+
+> **只在原生识别失败后执行**：MoviePilot 通过 `RECOGNIZE_PLUGIN_FIRST`（界面描述为“优先使用辅助识别”）决定调用顺序，默认是 `false`，即先原生识别、失败后才调用插件。若该选项被开启，MoviePilot 会先调用所有识别增强插件，插件拿到的只是文件名，无法判断原生是否本可成功。为避免抢跑，v1.1.1 起插件检测到 `RECOGNIZE_PLUGIN_FIRST=true` 时会**主动跳过 AI 调用、不回填事件**，并在日志和详情页提示；请在 MoviePilot 系统设置中关闭“优先使用辅助识别”，关闭后插件才会在原生失败的兜底阶段运行。
 
 ## 目录结构
 
@@ -44,6 +46,7 @@ moviepilot-plugins-local/
 1. MoviePilot 在识别影视时发出 `ChainEventType.NameRecognize` 链式事件，事件载荷只有待识别的原始标题（通常是文件名）。默认只有原生识别失败时才进入插件辅助识别；若系统开启“识别插件优先”，插件也会先被尝试。
 2. 若事件数据已有 `name` 或 `source_plugin`，插件立即退出，不覆盖其他识别插件的成果，也不重复消耗模型额度。
 3. 插件先查内存缓存。未命中时调用内置 `LLMHelper.get_llm(streaming=False)`，由宿主解析当前系统智能助手模型配置并创建模型客户端。
+   在进入此步骤前，插件会检查 `RECOGNIZE_PLUGIN_FIRST`；若为开启状态则立即返回，不查缓存、不调用模型、不写统计、不发通知，让 MoviePilot 先执行原生识别。
 4. 插件发送一条 System 消息（结构化识别提示词）和一条 Human 消息（清理后的文件名），等待模型回复。
 5. 从回复中提取 JSON，校验并归一化字段，同时从模型响应元数据中提取输入、输出和总 Token，得到 `AIRecognitionResult(name, year, season, episode, confidence, usage)`。
 6. 若 `confidence` 低于配置阈值，或调用超时/失败/返回格式不合法，则不写回事件，不缓存失败结果；MoviePilot 可继续原生回退逻辑。真实模型调用消耗的 Token（若上游已上报）仍会计入累计统计，并可按配置发送失败通知。
@@ -140,7 +143,7 @@ MoviePilot 还会比较修正后的 `name`、`year` 与它原先解析出的片�
 
 ## 详情页
 
-- 显示插件是否启用，以及当前检测到的内置模型 `Provider / Model ID`。
+- 显示插件是否启用，以及当前检测到的内置模型 `Provider / Model ID`；若检测到 `RECOGNIZE_PLUGIN_FIRST=true`，状态区显示“插件已暂停调用 AI”的警告而不是绿色运行中。
 - 显示内存缓存中的成功结果数量、累计识别命中次数。
 - 模型未配置时显示警告；最近一次调用失败时显示时间、标题与错误原因。
 - **Token 用量与调用统计卡片**：总 Token（副标题为累计输入/输出）、真实模型调用次数（副标题为成功/跳过/失败次数）、最近一次 Token（副标题为最近输入/输出）、当前模型（副标题为最近调用时间）。
@@ -150,8 +153,8 @@ MoviePilot 还会比较修正后的 `name`、`year` 与它原先解析出的片�
 
 - GitHub 仓库：<https://github.com/zhqhOvO/MoviePilot-Plugins>
 - 插件索引：<https://raw.githubusercontent.com/zhqhOvO/MoviePilot-Plugins/main/package.v3.json>
-- 当前版本：`1.1.0`
-- GitHub Release：标签 `AgentRecognizeHelper_v1.1.0`，资产 `agentrecognizehelper_v1.1.0.zip`
+- 当前版本：`1.1.1`
+- GitHub Release：标签 `AgentRecognizeHelper_v1.1.1`，资产 `agentrecognizehelper_v1.1.1.zip`
 
 MoviePilot 的远程插件市场配置项为 `PLUGIN_MARKET`，多个仓库地址使用英文逗号分隔。要保留官方市场并同时订阅本仓库，可在系统设置中把下面的地址加入插件市场仓库列表，或在 Compose 环境变量中设置：
 
@@ -160,7 +163,7 @@ environment:
   - PLUGIN_MARKET=https://github.com/jxxghp/MoviePilot-Plugins,https://github.com/zhqhOvO/MoviePilot-Plugins
 ```
 
-重建容器后进入 MoviePilot → 插件市场 → 刷新，搜索 **智能体辅助识别**（作者 `zhqhOvO`，版本 `1.1.0`）→ 安装或更新。
+重建容器后进入 MoviePilot → 插件市场 → 刷新，搜索 **智能体辅助识别**（作者 `zhqhOvO`，版本 `1.1.1`）→ 安装或更新。
 
 `package.v3.json` 已声明 `"release": true`，MoviePilot 默认优先从 GitHub Release 下载规范的插件资产；若 Release 暂时不可用，宿主也会回退到 GitHub `plugins.v3/agentrecognizehelper/` 文件列表安装。仓库默认分支必须保持为 `main`，因为 MoviePilot 从该分支读取插件索引。
 
@@ -193,7 +196,7 @@ environment:
 
    应看到 `package.v3.json` 和 `plugins.v3`。
 
-4. 进入 MoviePilot 网页 → 插件市场 → 刷新 → 搜索 **智能体辅助识别**（作者 `zhqhOvO`，版本 `1.1.0`）→ 安装或更新。
+4. 进入 MoviePilot 网页 → 插件市场 → 刷新 → 搜索 **智能体辅助识别**（作者 `zhqhOvO`，版本 `1.1.1`）→ 安装或更新。
 5. 打开插件配置，开启“启用智能体辅助识别”，按需调整超时、置信度、Token 通知相关开关，保存。
 6. 查看 MoviePilot 日志，启用成功时应出现类似：
 
@@ -217,7 +220,7 @@ environment:
 python -X utf8 -m unittest discover -s tests/v3/agentrecognizehelper -p "test_*.py" -v
 ```
 
-当前共 **46 项测试全部通过**，覆盖：
+当前共 **48 项测试全部通过**，覆盖：
 
 - 模型回复为纯 JSON、代码块、思考前缀、内容块列表、空候选、非法 JSON、`Unknown` 名称时的解析与拒绝；
 - 年份、季号、集号、置信度的字符串/数值归一化、范围校验和缺失值降级；
@@ -226,6 +229,7 @@ python -X utf8 -m unittest discover -s tests/v3/agentrecognizehelper -p "test_*.
 - 异步模型调用的成功、上游异常、超时取消、连接关闭与旧版同步/无 `close_llm` 兼容；
 - 同步事件回调在普通线程及已有事件循环线程中的桥接；
 - 插件停用、启用、重复初始化、停止服务、已有结果不覆盖、异常隔离；
+- 原生优先保护：`RECOGNIZE_PLUGIN_FIRST` 布尔/字符串解析、插件优先时零 AI 调用/零 Token/零通知/零历史写回、详情页警告、关闭开关后无需重载即恢复兜底；
 - 置信度阈值过滤、成功缓存、缓存模型隔离、切换模型重新调用、缓存清空；缓存命中不重复计 Token、不发通知；
 - 历史持久化、最近 30 条上限、历史保存失败隔离；Token/调用统计累计、成功/低置信度/失败分类、持久化跨重载恢复、统计保存失败隔离；
 - 成功通知内容与字段、失败和低置信度通知、总开关与分项开关、五分钟同类失败节流、通知渠道异常隔离、`MessageType.Plugin` 调用；
@@ -245,4 +249,5 @@ python -X utf8 -m unittest discover -s tests/v3/agentrecognizehelper -p "test_*.
 - 仅使用系统内置智能助手模型配置，不读取第三方 Agent Tokens 插件动态分配的供应商，也不启动完整 Agent 工具调用循环。
 - 缓存不持久化；历史持久化但不包含模型原始回复全文，只保存归一化结果和摘要。
 - 若原生已解析出与 AI 完全相同的片名和年份，MoviePilot 会认为无需重新识别；本插件无法绕过该判断。
+- 仅当 `RECOGNIZE_PLUGIN_FIRST=false`（原生优先）时插件才会调用 AI。若该选项为 `true`，为保证不抢在原生识别前，本插件会暂停 AI 功能；这是 MoviePilot 的全局识别顺序，不能由插件在单次失败后再次获得回调，因此必须关闭该选项。
 - 标准片名中如包含 `.`，MoviePilot 写回辅助识别结果时会把点替换为空格，这是宿主行为。

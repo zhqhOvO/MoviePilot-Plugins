@@ -67,7 +67,7 @@ class AgentRecognizeHelper(_PluginBase):
         "解析原生无法识别的文件名并回填片名、年份、季集；支持 Token 用量统计与识别通知。"
     )
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.1.0"
+    plugin_version = "1.1.1"
     plugin_author = "zhqhOvO"
     author_url = "https://github.com/zhqhOvO"
     plugin_config_prefix = "agentrecognizehelper_"
@@ -142,7 +142,14 @@ class AgentRecognizeHelper(_PluginBase):
 
         if self._enabled:
             model_label = self._model_label()
-            if model_label:
+            if self._plugin_first_enabled():
+                logger.warning(
+                    f"[{self.plugin_name}] 检测到 MoviePilot 已开启“优先使用辅助识别”"
+                    "（RECOGNIZE_PLUGIN_FIRST）。本插件只做原生识别失败后的兜底，"
+                    "不会抢先调用 AI；请到系统设置关闭该选项并保存，"
+                    "之后仅当原生识别失败时才会触发本插件"
+                )
+            elif model_label:
                 notify_label = (
                     "成功+失败"
                     if self._notify and self._notify_on_success and self._notify_on_failure
@@ -203,6 +210,9 @@ class AgentRecognizeHelper(_PluginBase):
                                                 "请结合置信度和命中记录观察。每次真实模型调用"
                                                 "都会尝试统计输入、输出与总 Token；开启通知后"
                                                 "可通过 MoviePilot 已配置的通知渠道接收结果。"
+                                                "本插件只做原生识别失败后的兜底；若检测到系统开启"
+                                                "“优先使用辅助识别”（RECOGNIZE_PLUGIN_FIRST），"
+                                                "插件会主动跳过 AI 调用，避免抢在原生识别之前。"
                                             ),
                                         },
                                     }
@@ -403,6 +413,22 @@ class AgentRecognizeHelper(_PluginBase):
                         "type": "info",
                         "variant": "tonal",
                         "text": "插件未启用。开启后将调用 MoviePilot 内置智能助手模型辅助识别。",
+                    },
+                }
+            )
+        elif self._plugin_first_enabled():
+            content.append(
+                {
+                    "component": "VAlert",
+                    "props": {
+                        "type": "warning",
+                        "variant": "tonal",
+                        "text": (
+                            "检测到 MoviePilot 已开启“优先使用辅助识别”"
+                            "（RECOGNIZE_PLUGIN_FIRST）。插件已暂停调用 AI，"
+                            "避免抢在原生识别之前；请到系统设置关闭该选项并保存，"
+                            "关闭后插件只会在原生识别失败时兜底。"
+                        ),
                     },
                 }
             )
@@ -655,6 +681,12 @@ class AgentRecognizeHelper(_PluginBase):
             return
         title = raw_title.strip()
         if not title:
+            return
+        if self._plugin_first_enabled():
+            # 全局插件优先会让辅助识别先于原生执行；直接跳过可让宿主先走原生识别。
+            logger.debug(
+                f"[{self.plugin_name}] 当前为插件优先模式，跳过 AI 调用以等待原生识别：{title}"
+            )
             return
 
         model_label = self._model_label() or "未配置"
@@ -1030,6 +1062,14 @@ class AgentRecognizeHelper(_PluginBase):
         if provider and model:
             return f"{provider} / {model}"
         return model or provider
+
+    @staticmethod
+    def _plugin_first_enabled() -> bool:
+        """读取 MoviePilot 的插件优先开关；开启时本插件必须跳过以避免抢先识别。"""
+        value = getattr(settings, "RECOGNIZE_PLUGIN_FIRST", False)
+        if isinstance(value, str):
+            return value.strip().casefold() in {"1", "true", "yes", "on"}
+        return bool(value)
 
     @classmethod
     def _model_cache_key(cls) -> str:
