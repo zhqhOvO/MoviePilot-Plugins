@@ -783,14 +783,36 @@ class AgentRecognizeHelperPluginTests(unittest.TestCase):
         button = clear_buttons[0]
         self.assertEqual(button["props"]["color"], "error")
         self.assertEqual(button["props"]["variant"], "tonal")
+        self.assertEqual(button["props"]["size"], "small")
+        self.assertNotIn("block", button["props"])
         self.assertEqual(button["events"]["click"]["method"], "get")
         self.assertIn(
             "plugin/AgentRecognizeHelper/clear_history?apikey=",
             button["events"]["click"]["api"],
         )
+        header_rows = [
+            node
+            for node in page[0]["content"]
+            if isinstance(node, dict)
+            and node.get("component") == "VRow"
+            and "justify-space-between" in node.get("props", {}).get("class", "")
+        ]
+        self.assertEqual(len(header_rows), 1)
+        header_children = header_rows[0]["content"]
+        self.assertEqual(header_children[0]["content"][0]["text"], "最近识别记录")
+        self.assertEqual(header_children[1]["content"][0]["component"], "VBtn")
+        self.assertIs(header_children[1]["content"][0], button)
+        captions = [
+            node for node in page[0]["content"]
+            if isinstance(node, dict)
+            and node.get("component") == "div"
+            and "text-caption" in node.get("props", {}).get("class", "")
+        ]
+        self.assertEqual(len(captions), 1)
+        self.assertIn("均会保留", captions[0]["text"])
         text = self._page_text(page)
-        self.assertIn("只清空“最近识别记录”和累计命中数", text)
-        self.assertIn("不会清除 Token 用量统计", text)
+        self.assertIn("只清空最近识别记录和累计命中数", text)
+        self.assertIn("Token 用量统计、识别缓存、插件配置与 MoviePilot 媒体库数据均会保留", text)
         self.assertIn("清理识别记录", text)
         self.assertIn("Token 用量与调用统计", text)
 

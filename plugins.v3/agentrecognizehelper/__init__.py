@@ -73,7 +73,7 @@ class AgentRecognizeHelper(_PluginBase):
         "支持 Token 用量统计与识别通知。"
     )
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.2.1"
+    plugin_version = "1.2.2"
     plugin_author = "zhqhOvO"
     author_url = "https://github.com/zhqhOvO"
     plugin_config_prefix = "agentrecognizehelper_"
@@ -617,34 +617,33 @@ class AgentRecognizeHelper(_PluginBase):
         recent = history.get("recent") or []
         content.append(
             {
-                "component": "VAlert",
-                "props": {
-                    "type": "warning",
-                    "variant": "tonal",
-                    "class": "mt-4",
-                    "text": (
-                        "下方操作只清空“最近识别记录”和累计命中数；"
-                        "不会清除 Token 用量统计、识别缓存、插件配置或 MoviePilot 媒体库数据。"
-                    ),
-                },
-            }
-        )
-        content.append(
-            {
                 "component": "VRow",
-                "props": {"class": "mb-2"},
+                "props": {
+                    "class": "mt-4 mb-1 align-center justify-space-between",
+                },
                 "content": [
                     {
                         "component": "VCol",
-                        "props": {"cols": 12, "md": 4},
+                        "props": {"cols": "auto", "class": "py-1"},
+                        "content": [
+                            {
+                                "component": "h3",
+                                "props": {"class": "text-h6 mb-0"},
+                                "text": "最近识别记录",
+                            }
+                        ],
+                    },
+                    {
+                        "component": "VCol",
+                        "props": {"cols": "auto", "class": "py-1"},
                         "content": [
                             {
                                 "component": "VBtn",
                                 "props": {
                                     "color": "error",
                                     "variant": "tonal",
-                                    "prepend-icon": "mdi-history",
-                                    "block": True,
+                                    "size": "small",
+                                    "prepend-icon": "mdi-delete-sweep-outline",
                                 },
                                 "text": "清理识别记录",
                                 "events": {
@@ -658,18 +657,21 @@ class AgentRecognizeHelper(_PluginBase):
                                 },
                             }
                         ],
-                    }
+                    },
                 ],
             }
         )
+        content.append(
+            {
+                "component": "div",
+                "props": {"class": "text-caption text-medium-emphasis mb-2"},
+                "text": (
+                    "只清空最近识别记录和累计命中数；Token 用量统计、识别缓存、"
+                    "插件配置与 MoviePilot 媒体库数据均会保留。"
+                ),
+            }
+        )
         if recent:
-            content.append(
-                {
-                    "component": "h3",
-                    "props": {"class": "text-h6 mt-4 mb-2"},
-                    "text": "最近识别记录",
-                }
-            )
             rows: List[Dict[str, Any]] = []
             for entry in recent:
                 time_text = str(entry.get("time") or "")
@@ -769,13 +771,11 @@ class AgentRecognizeHelper(_PluginBase):
         else:
             content.append(
                 {
-                    "component": "VAlert",
+                    "component": "div",
                     "props": {
-                        "type": "info",
-                        "variant": "tonal",
-                        "class": "mt-3",
-                        "text": "暂无识别记录。成功回填后这里最多保留最近 30 条结果。",
+                        "class": "text-center text-body-2 text-medium-emphasis py-5",
                     },
+                    "text": "暂无识别记录。成功回填后这里最多保留最近 30 条结果。",
                 }
             )
         return [{"component": "div", "props": {"class": "pa-4"}, "content": content}]

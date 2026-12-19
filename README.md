@@ -4,7 +4,7 @@
 
 - 插件 ID：`AgentRecognizeHelper`
 - 插件名称：智能体辅助识别
-- 插件版本：`1.2.1`
+- 插件版本：`1.2.2`
 - 运行环境：MoviePilot v3（包索引声明 `>=3.0.0`）
 - UI 模式：Vuetify JSON，无需前端构建
 - 额外依赖：无。直接复用 MoviePilot 已安装的 `LLMHelper`、LangChain 消息组件、内置 TMDB 模块与系统模型配置
@@ -167,6 +167,8 @@ MoviePilot 还会比较修正后的 `name`、`year` 与它原先解析出的片�
 
 **不会清理**：Token/模型调用统计、AI+TMDB 成功结果内存缓存、最近一次错误、插件配置、MoviePilot 的媒体库/下载/刮削数据。清理成功后近期识别表显示“暂无识别记录”；缓存命中数与 Token 统计卡片仍保留原值。若插件数据持久化失败，接口返回失败且详情页会保留当前内存记录，不会伪报清理成功。API 使用 MoviePilot 登录态（bear）鉴权。
 
+详情页排版：`最近识别记录` 标题与小型“清理识别记录”按钮位于同一行左右两端；保留项说明使用弱化的小字提示，空历史使用轻量居中文字，不再占用整行的大号警告/信息横幅。
+
 ## 详情页
 
 - 显示插件是否启用，以及当前检测到的内置模型 `Provider / Model ID`；若检测到 `RECOGNIZE_PLUGIN_FIRST=true`，状态区显示“插件已暂停调用 AI”的警告而不是绿色运行中。
@@ -179,8 +181,8 @@ MoviePilot 还会比较修正后的 `name`、`year` 与它原先解析出的片�
 
 - GitHub 仓库：<https://github.com/zhqhOvO/MoviePilot-Plugins>
 - 插件索引：<https://raw.githubusercontent.com/zhqhOvO/MoviePilot-Plugins/main/package.v3.json>
-- 当前版本：`1.2.1`
-- GitHub Release：标签 `AgentRecognizeHelper_v1.2.1`，资产 `agentrecognizehelper_v1.2.1.zip`
+- 当前版本：`1.2.2`
+- GitHub Release：标签 `AgentRecognizeHelper_v1.2.2`，资产 `agentrecognizehelper_v1.2.2.zip`
 
 MoviePilot 的远程插件市场配置项为 `PLUGIN_MARKET`，多个仓库地址使用英文逗号分隔。要保留官方市场并同时订阅本仓库，可在系统设置中把下面的地址加入插件市场仓库列表，或在 Compose 环境变量中设置：
 
@@ -189,7 +191,7 @@ environment:
   - PLUGIN_MARKET=https://github.com/jxxghp/MoviePilot-Plugins,https://github.com/zhqhOvO/MoviePilot-Plugins
 ```
 
-重建容器后进入 MoviePilot → 插件市场 → 刷新，搜索 **智能体辅助识别**（作者 `zhqhOvO`，版本 `1.2.1`）→ 安装或更新。
+重建容器后进入 MoviePilot → 插件市场 → 刷新，搜索 **智能体辅助识别**（作者 `zhqhOvO`，版本 `1.2.2`）→ 安装或更新。
 
 `package.v3.json` 已声明 `"release": true`，MoviePilot 默认优先从 GitHub Release 下载规范的插件资产；若 Release 暂时不可用，宿主也会回退到 GitHub `plugins.v3/agentrecognizehelper/` 文件列表安装。仓库默认分支必须保持为 `main`，因为 MoviePilot 从该分支读取插件索引。
 
@@ -222,7 +224,7 @@ environment:
 
    应看到 `package.v3.json` 和 `plugins.v3`。
 
-4. 进入 MoviePilot 网页 → 插件市场 → 刷新 → 搜索 **智能体辅助识别**（作者 `zhqhOvO`，版本 `1.2.1`）→ 安装或更新。
+4. 进入 MoviePilot 网页 → 插件市场 → 刷新 → 搜索 **智能体辅助识别**（作者 `zhqhOvO`，版本 `1.2.2`）→ 安装或更新。
 5. 打开插件配置，开启“启用智能体辅助识别”，按需调整超时、置信度、Token 通知相关开关，保存。
 6. 查看 MoviePilot 日志，启用成功时应出现类似：
 
