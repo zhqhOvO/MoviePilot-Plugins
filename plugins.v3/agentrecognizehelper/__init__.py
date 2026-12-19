@@ -9,6 +9,7 @@ MoviePilot V3 智能体辅助识别插件。
 from __future__ import annotations
 
 import math
+import sys
 import threading
 import time
 from collections.abc import MutableMapping
@@ -28,6 +29,7 @@ from .recognizer import (
     TokenUsage,
     recognize_filename,
 )
+from .tmdb_matcher import TMDBMatchError, resolve_with_tmdb
 
 # 详情页保留的最近命中记录数量。
 MAX_RECENT_HITS = 30
@@ -47,6 +49,8 @@ HISTORY_DATA_KEY = "ai_recognition_history"
 USAGE_DATA_KEY = "ai_token_usage"
 # 同一文件同一失败原因的通知节流间隔，单位为秒。
 FAILURE_NOTIFY_INTERVAL_SECONDS = 300.0
+# NameRecognize 事件载荷只有 title；通过调用栈识别 MoviePilot 整理/入库链路。
+_ORGANIZE_CALLER_PREFIXES = ("app.chain.transfer", "app.application.transfer")
 # 详情页表格：长文本列允许换行，元数据列保持单行并与首行对齐。
 _TABLE_WRAP_CELL_STYLE = (
     "white-space: normal; overflow-wrap: anywhere; word-break: break-word; "
@@ -63,11 +67,12 @@ class AgentRecognizeHelper(_PluginBase):
 
     plugin_name = "智能体辅助识别"
     plugin_desc = (
-        "在整理识别阶段直接调用 MoviePilot 内置智能助手所配置的 LLM，"
-        "解析原生无法识别的文件名并回填片名、年份、季集；支持 Token 用量统计与识别通知。"
+        "仅在整理/入库流程调用 MoviePilot 内置智能助手所配置的 LLM 解析原生无法识别的文件名，"
+        "并经内置 TMDB 校验后回填官方中文名、年份、TMDB ID 与季集；"
+        "支持 Token 用量统计与识别通知。"
     )
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.1.1"
+    plugin_version = "1.2.0"
     plugin_author = "zhqhOvO"
     author_url = "https://github.com/zhqhOvO"
     plugin_config_prefix = "agentrecognizehelper_"
@@ -75,6 +80,7 @@ class AgentRecognizeHelper(_PluginBase):
     auth_level = 1
 
     _enabled: bool = False
+    _only_organize: bool = True
     _timeout: float = DEFAULT_TIMEOUT_SECONDS
     _confidence_threshold: float = DEFAULT_CONFIDENCE_THRESHOLD
     _prompt: str = DEFAULT_PROMPT
@@ -96,6 +102,7 @@ class AgentRecognizeHelper(_PluginBase):
         config = config or {}
         self.stop_service()
         self._enabled = bool(config.get("enabled"))
+        self._only_organize = bool(config.get("only_organize", True))
         self._timeout = min(
             MAX_TIMEOUT_SECONDS,
             max(
@@ -162,7 +169,9 @@ class AgentRecognizeHelper(_PluginBase):
                 logger.info(
                     f"[{self.plugin_name}] 已启用：使用 MoviePilot 内置智能助手模型 "
                     f"{model_label}，超时 {self._timeout:g} 秒，"
-                    f"最低置信度 {self._confidence_threshold:.2f}，通知：{notify_label}"
+                    f"最低置信度 {self._confidence_threshold:.2f}，通知：{notify_label}，"
+                    f"执行范围：{'仅整理/入库' if self._only_organize else '所有识别流程'}；"
+                    "结果需通过内置 TMDB 校验"
                 )
             else:
                 logger.warning(
@@ -213,7 +222,31 @@ class AgentRecognizeHelper(_PluginBase):
                                                 "本插件只做原生识别失败后的兜底；若检测到系统开启"
                                                 "“优先使用辅助识别”（RECOGNIZE_PLUGIN_FIRST），"
                                                 "插件会主动跳过 AI 调用，避免抢在原生识别之前。"
+                                                "默认仅在 MoviePilot 整理/入库流程中执行，"
+                                                "AI 候选还会通过 MoviePilot 内置 TMDB 校验："
+                                                "优先使用官方中文名，没有中文名时才用英文，"
+                                                "最终回填片名、年份、TMDB ID 与季集。"
                                             ),
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    },
+                    {
+                        "component": "VRow",
+                        "content": [
+                            {
+                                "component": "VCol",
+                                "props": {"cols": 12},
+                                "content": [
+                                    {
+                                        "component": "VSwitch",
+                                        "props": {
+                                            "model": "only_organize",
+                                            "label": "仅在整理/入库流程中执行",
+                                            "hint": "默认开启：只响应整理链（app.chain.transfer.*）触发的识别失败；订阅、搜索、RSS、下载等后台识别不调用 AI。关闭后所有影视名称辅助识别都会执行。",
+                                            "persistent-hint": True,
                                         },
                                     }
                                 ],
@@ -371,7 +404,8 @@ class AgentRecognizeHelper(_PluginBase):
                                                 "使用前请先在 MoviePilot 系统设置中配置并确认"
                                                 "内置智能助手可以正常对话。插件不会调用外部搜索、"
                                                 "不会执行模型给出的指令，也不会改名、移动或删除文件；"
-                                                "它只解析模型返回的识别要素并交给宿主重新匹配元数据。"
+                                                "它只解析模型返回的识别要素，再经 MoviePilot 内置"
+                                                " TMDB 校验官方中文名、年份与 TMDB ID 后交给宿主重新匹配元数据。"
                                             ),
                                         },
                                     }
@@ -386,6 +420,7 @@ class AgentRecognizeHelper(_PluginBase):
             "timeout": DEFAULT_TIMEOUT_SECONDS,
             "confidence_threshold": DEFAULT_CONFIDENCE_THRESHOLD,
             "prompt": DEFAULT_PROMPT,
+            "only_organize": True,
             "notify": False,
             "notify_success": True,
             "notify_failure": False,
@@ -455,6 +490,8 @@ class AgentRecognizeHelper(_PluginBase):
                         "variant": "tonal",
                         "text": (
                             f"运行中：使用内置智能助手模型 {model_label}；"
+                            f"{'仅在整理/入库流程执行' if self._only_organize else '所有识别流程可执行'}；"
+                            "结果经内置 TMDB 校验（优先中文名）；"
                             f"内存缓存 {cache_count} 条成功结果；累计识别命中 {total_hits} 次。"
                         ),
                     },
@@ -682,6 +719,12 @@ class AgentRecognizeHelper(_PluginBase):
         title = raw_title.strip()
         if not title:
             return
+        if self._only_organize and not self._is_organize_call():
+            # NameRecognize 同时被订阅、搜索、RSS、下载等流程复用；默认只为整理链服务。
+            logger.debug(
+                f"[{self.plugin_name}] 非整理/入库流程触发，跳过 AI：{title}"
+            )
+            return
         if self._plugin_first_enabled():
             # 全局插件优先会让辅助识别先于原生执行；直接跳过可让宿主先走原生识别。
             logger.debug(
@@ -735,12 +778,36 @@ class AgentRecognizeHelper(_PluginBase):
                     low_confidence=True,
                 )
                 return
+            try:
+                result = resolve_with_tmdb(result)
+            except TMDBMatchError as exc:
+                elapsed = max(0.0, time.monotonic() - started)
+                self._record_usage(result.usage, model_label, "failed")
+                message = f"AI 识别候选“{result.summary()}”未通过 TMDB 校验：{exc}"
+                self._set_error(title, message)
+                logger.warning(
+                    f"[{self.plugin_name}] TMDB 校验失败：{title} - "
+                    f"{result.summary()} - {exc}（Token：{self._usage_text(result.usage)}）"
+                )
+                self._notify_failure(title, message, result.usage, model_label)
+                return
+            except Exception as exc:
+                elapsed = max(0.0, time.monotonic() - started)
+                self._record_usage(result.usage, model_label, "failed")
+                message = f"TMDB 校验过程发生异常：{exc}"
+                self._set_error(title, message)
+                logger.warning(f"[{self.plugin_name}] {title} - {message}")
+                self._notify_failure(title, message, result.usage, model_label)
+                return
+            elapsed = max(0.0, time.monotonic() - started)
             self._cache_put(cache_key, result)
 
         event_data["name"] = result.name
         event_data["year"] = result.year
         event_data["season"] = result.season
         event_data["episode"] = result.episode
+        if result.tmdb_id is not None:
+            event_data["tmdb_id"] = result.tmdb_id
         event_data["source_plugin"] = self.__class__.__name__
         self._last_error = None
         if from_cache:
@@ -996,9 +1063,14 @@ class AgentRecognizeHelper(_PluginBase):
             return
         text = "\n".join(
             [
-                "AI 识别成功，结果已回填给 MoviePilot。",
+                "AI 识别成功并经 TMDB 校验，结果已回填给 MoviePilot。",
                 f"原始标题：{raw_title}",
                 f"识别结果：{result.summary()}",
+                *(
+                    [f"TMDB ID：{result.tmdb_id}"]
+                    if result.tmdb_id is not None
+                    else []
+                ),
                 f"置信度：{result.confidence:.2f}",
                 f"模型：{model_label or '未配置'}",
                 f"耗时：{elapsed:.1f} 秒",
@@ -1070,6 +1142,29 @@ class AgentRecognizeHelper(_PluginBase):
         if isinstance(value, str):
             return value.strip().casefold() in {"1", "true", "yes", "on"}
         return bool(value)
+
+    @staticmethod
+    def _is_organize_call() -> bool:
+        """判断当前 NameRecognize 是否由整理/入库链触发。
+
+        MoviePilot v3 的 NameRecognize 载荷只有 title，没有触发来源字段。
+        同步派发不会切线程，因此检查调用栈中的整理链模块即可把订阅、RSS、
+        搜索、下载等流程与真正的整理/入库识别区分开。
+        """
+        try:
+            frame = sys._getframe(1)
+        except (AttributeError, ValueError):
+            return False
+        try:
+            while frame is not None:
+                module = str(frame.f_globals.get("__name__", "") or "")
+                for prefix in _ORGANIZE_CALLER_PREFIXES:
+                    if module == prefix or module.startswith(prefix + "."):
+                        return True
+                frame = frame.f_back
+            return False
+        finally:
+            del frame
 
     @classmethod
     def _model_cache_key(cls) -> str:

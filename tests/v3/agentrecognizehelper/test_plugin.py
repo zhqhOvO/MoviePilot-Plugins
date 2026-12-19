@@ -8,6 +8,7 @@ import json
 import sys
 import types
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -208,6 +209,7 @@ class AgentRecognizeHelperPluginTests(unittest.TestCase):
         cls.token_cls = cls.plugin_module.TokenUsage
         cls.event_type = FakeChainEventType.NameRecognize
         cls.original_recognize_filename = cls.plugin_module.recognize_filename
+        cls.original_resolve_with_tmdb = cls.plugin_module.resolve_with_tmdb
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -232,6 +234,7 @@ class AgentRecognizeHelperPluginTests(unittest.TestCase):
         self.fake_settings.LLM_MODEL = "deepseek-chat"
         self.fake_settings.RECOGNIZE_PLUGIN_FIRST = False
         self.calls: List[Dict[str, Any]] = []
+        self.resolve_calls: List[Any] = []
         self.next_result: Any = self.make_result()
         self.next_error: Optional[BaseException] = None
 
@@ -251,12 +254,20 @@ class AgentRecognizeHelperPluginTests(unittest.TestCase):
             return self.next_result
 
         self.plugin_module.recognize_filename = fake_recognize_filename
+
+        def fake_resolve_with_tmdb(candidate: Any) -> Any:
+            """默认测试替身原样返回 AI 候选；专项测试会替换为 TMDB 解析结果。"""
+            self.resolve_calls.append(candidate)
+            return candidate
+
+        self.plugin_module.resolve_with_tmdb = fake_resolve_with_tmdb
         self.plugin = self.plugin_cls()
 
     def tearDown(self) -> None:
         """停止插件并恢复真实的识别客户端入口。"""
         self.plugin.stop_service()
         self.plugin_module.recognize_filename = self.original_recognize_filename
+        self.plugin_module.resolve_with_tmdb = self.original_resolve_with_tmdb
 
     def make_result(
         self,
@@ -266,6 +277,9 @@ class AgentRecognizeHelperPluginTests(unittest.TestCase):
         episode: Optional[int] = 8,
         confidence: float = 0.93,
         usage: Any = None,
+        media_type: Optional[str] = None,
+        english_name: Optional[str] = None,
+        tmdb_id: Optional[int] = None,
     ) -> Any:
         """构造一个预设的 AI 识别结果。"""
         return self.result_cls(
@@ -275,11 +289,14 @@ class AgentRecognizeHelperPluginTests(unittest.TestCase):
             episode=episode,
             confidence=confidence,
             usage=usage or self.token_cls(),
+            media_type=media_type,
+            english_name=english_name,
+            tmdb_id=tmdb_id,
         )
 
     def _init(self, rules: Optional[Dict[str, Any]] = None, enabled: bool = True) -> None:
         """用给定附加配置初始化当前测试的插件实例。"""
-        config: Dict[str, Any] = {"enabled": enabled}
+        config: Dict[str, Any] = {"enabled": enabled, "only_organize": False}
         if rules:
             config.update(rules)
         self.plugin.init_plugin(config)
@@ -307,6 +324,15 @@ class AgentRecognizeHelperPluginTests(unittest.TestCase):
 
         walk(page)
         return "\n".join(texts)
+
+    def _invoke_from_module(self, module_name: str, event: Any) -> Any:
+        """从指定模块名的假调用帧触发处理器，验证整理链调用栈识别。"""
+        namespace: Dict[str, Any] = {"__name__": module_name}
+        exec(
+            "def invoke(handler, target):\n    return handler(target)\n",
+            namespace,
+        )
+        return namespace["invoke"](self.plugin.recognize, event)
 
     def test_disabled_plugin_does_not_register_or_call_ai(self) -> None:
         """未启用时不响应事件、不消耗模型额度，也不写历史。"""
@@ -547,10 +573,14 @@ class AgentRecognizeHelperPluginTests(unittest.TestCase):
         self.assertEqual(self.plugin._timeout, 120.0)
         self.assertEqual(self.plugin._confidence_threshold, 0.6)
         self.assertEqual(self.plugin._prompt, "有效提示词")
+        self._init({"only_organize": True})
+        self.assertTrue(self.plugin._only_organize)
+        self._init({"only_organize": False})
+        self.assertFalse(self.plugin._only_organize)
 
     def test_history_persists_across_reload_and_keeps_latest_thirty(self) -> None:
         """历史跨实例重新加载，累计次数不丢失，最近记录只保留最新 30 条。"""
-        config = {"enabled": True, "confidence_threshold": 0.5}
+        config = {"enabled": True, "only_organize": False, "confidence_threshold": 0.5}
         self.plugin.init_plugin(config)
         for index in range(1, 36):
             data = {"title": f"AI测试.S01E{index:02d}.mp4"}
@@ -589,7 +619,7 @@ class AgentRecognizeHelperPluginTests(unittest.TestCase):
 
         plugin = FailingHistoryPlugin()
         try:
-            plugin.init_plugin({"enabled": True})
+            plugin.init_plugin({"enabled": True, "only_organize": False})
             data = {"title": "历史保存失败但识别成功.mkv"}
             plugin.recognize(FakeEvent(data))
             self.assertEqual(data["name"], "狂飙")
@@ -620,6 +650,7 @@ class AgentRecognizeHelperPluginTests(unittest.TestCase):
             '"model": "notify"',
             '"model": "notify_success"',
             '"model": "notify_failure"',
+            '"model": "only_organize"',
             '"model": "prompt"',
         ):
             self.assertIn(model, serialized)
@@ -630,9 +661,12 @@ class AgentRecognizeHelperPluginTests(unittest.TestCase):
         self.assertFalse(defaults["notify"])
         self.assertTrue(defaults["notify_success"])
         self.assertFalse(defaults["notify_failure"])
+        self.assertTrue(defaults["only_organize"])
         self.assertIn("MoviePilot 系统智能助手", serialized)
         self.assertIn("Token", serialized)
         self.assertIn("优先使用辅助识别", serialized)
+        self.assertIn("仅在整理/入库流程中执行", serialized)
+        self.assertIn("TMDB", serialized)
 
     def test_history_table_keeps_metadata_columns_on_single_line(self) -> None:
         """详情页表格固定元数据列宽并单行显示，标题、结果列均衡换行，Token 右对齐。"""
@@ -684,7 +718,7 @@ class AgentRecognizeHelperPluginTests(unittest.TestCase):
 
     def test_token_usage_and_call_statistics_accumulate_persist_and_render(self) -> None:
         """Token 与调用结果分类累计、缓存不重复计费、失败已消耗用量仍入账并可跨重载恢复。"""
-        config = {"enabled": True}
+        config = {"enabled": True, "only_organize": False}
         self.plugin.init_plugin(config)
 
         self.next_result = self.make_result(
@@ -774,7 +808,7 @@ class AgentRecognizeHelperPluginTests(unittest.TestCase):
         self.assertEqual(set(message), {"mtype", "title", "text"})
         self.assertEqual(message["mtype"], "插件")
         text = message["text"]
-        self.assertIn("AI 识别成功，结果已回填给 MoviePilot。", text)
+        self.assertIn("AI 识别成功并经 TMDB 校验，结果已回填给 MoviePilot。", text)
         self.assertIn(f"原始标题：{title}", text)
         self.assertIn("识别结果：狂飙 (2023) S01E08", text)
         self.assertIn("置信度：0.93", text)
@@ -887,7 +921,14 @@ class AgentRecognizeHelperPluginTests(unittest.TestCase):
     def test_plugin_first_mode_blocks_ai_until_native_first_is_restored(self) -> None:
         """MoviePilot 开启插件优先时拒绝抢先调用 AI；关闭后无需重载即可恢复原生失败兜底。"""
         self.fake_settings.RECOGNIZE_PLUGIN_FIRST = True
-        self._init({"notify": True, "notify_success": True, "notify_failure": True})
+        self._init(
+            {
+                "only_organize": True,
+                "notify": True,
+                "notify_success": True,
+                "notify_failure": True,
+            }
+        )
         self.assertTrue(self.plugin.get_state())
         self.assertTrue(
             any(
@@ -898,7 +939,7 @@ class AgentRecognizeHelperPluginTests(unittest.TestCase):
             )
         )
         data = {"title": "Pirates of the Caribbean 2003 2160p.mkv"}
-        self.plugin.recognize(FakeEvent(data))
+        self._invoke_from_module("app.chain.transfer.execution", FakeEvent(data))
         self.assertEqual(data, {"title": "Pirates of the Caribbean 2003 2160p.mkv"})
         self.assertEqual(self.calls, [])
         self.assertEqual(self.plugin._cache_count(), 0)
@@ -911,7 +952,7 @@ class AgentRecognizeHelperPluginTests(unittest.TestCase):
 
         self.fake_settings.RECOGNIZE_PLUGIN_FIRST = False
         fallback = {"title": "原生识别失败后的兜底.mkv"}
-        self.plugin.recognize(FakeEvent(fallback))
+        self._invoke_from_module("app.chain.transfer.execution", FakeEvent(fallback))
         self.assertEqual(len(self.calls), 1)
         self.assertEqual(fallback["name"], "狂飙")
         self.assertEqual(self.plugin._usage_snapshot()["call_count"], 1)
@@ -927,6 +968,187 @@ class AgentRecognizeHelperPluginTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.fake_settings.RECOGNIZE_PLUGIN_FIRST = value
                 self.assertFalse(self.plugin._plugin_first_enabled())
+
+    def test_only_organize_default_skips_subscription_and_search_flows(self) -> None:
+        """默认开启仅整理范围：订阅等非整理链路零 AI 调用、零缓存命中、零统计和通知。"""
+        self.plugin.init_plugin({"enabled": True})
+        self.assertTrue(self.plugin._only_organize)
+        self.plugin.post_message = lambda **kwargs: FakePluginBase.notifications.append(kwargs)
+        for module_name in (
+            "app.chain.subscribe.match",
+            "app.chain.subscribe.create",
+            "app.chain.search.result",
+            "app.chain.torrents",
+            "app.application.torrent.cache",
+            "app.api.endpoints.media",
+            "app.application.download.organization",
+        ):
+            with self.subTest(module=module_name):
+                data = {"title": f"{module_name}.S01E01.mkv"}
+                self._invoke_from_module(module_name, FakeEvent(data))
+                self.assertEqual(data, {"title": f"{module_name}.S01E01.mkv"})
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.resolve_calls, [])
+        self.assertEqual(self.plugin._cache_count(), 0)
+        self.assertEqual(self.plugin._usage_snapshot()["call_count"], 0)
+        self.assertEqual(self.plugin._history_snapshot()["total_hits"], 0)
+        self.assertEqual(FakePluginBase.notifications, [])
+
+    def test_only_organize_default_allows_transfer_call_stack(self) -> None:
+        """整理链 execution/filter/retry 及 application.transfer 调用栈允许执行 AI 与 TMDB 校验。"""
+        self.plugin.init_plugin({"enabled": True})
+        for index, module_name in enumerate(
+            (
+                "app.chain.transfer.execution",
+                "app.chain.transfer.filter",
+                "app.chain.transfer.retry",
+                "app.application.transfer.workflow",
+            ),
+            start=1,
+        ):
+            with self.subTest(module=module_name):
+                data = {"title": f"整理文件{index}.S01E0{index}.mkv"}
+                self._invoke_from_module(module_name, FakeEvent(data))
+                self.assertEqual(data["name"], "狂飙")
+                self.assertEqual(data["episode"], 8)
+        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(len(self.resolve_calls), 4)
+        self.assertEqual(self.plugin._history_snapshot()["total_hits"], 4)
+
+    def test_only_organize_can_be_disabled_for_global_recognition_flows(self) -> None:
+        """用户主动关闭仅整理范围后，非整理调用栈的影视辅助识别也可执行。"""
+        self.plugin.init_plugin({"enabled": True, "only_organize": False})
+        self.assertFalse(self.plugin._only_organize)
+        data = {"title": "搜索结果识别.S01E01.mkv"}
+        self._invoke_from_module("app.chain.search.result", FakeEvent(data))
+        self.assertEqual(data["name"], "狂飙")
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(len(self.resolve_calls), 1)
+
+    def test_tmdb_resolved_title_year_and_id_written_to_event_history_notification(self) -> None:
+        """AI 候选经 TMDB 校验后回填中文名、年份、TMDB ID，并进入历史、缓存和成功通知。"""
+        self._init(
+            {
+                "only_organize": True,
+                "notify": True,
+                "notify_success": True,
+                "notify_failure": True,
+            }
+        )
+        raw_candidate = self.make_result(
+            "Bu Mu Fu Hua Shou Ben Xin", "2026", 1, 2, 0.93, self.token_cls(1234, 56, 1290)
+        )
+        self.next_result = raw_candidate
+        seen: List[Any] = []
+
+        def fake_resolve(candidate: Any) -> Any:
+            """模拟 TMDB 校验返回官方中文名与真实 TMDB ID。"""
+            seen.append(candidate)
+            return replace(
+                candidate,
+                name="不慕浮华守本心",
+                year="2026",
+                media_type="tv",
+                english_name="The Proud Name",
+                tmdb_id=987654,
+            )
+
+        self.plugin_module.resolve_with_tmdb = fake_resolve
+        title = "Bu Mu Fu Hua Shou Ben Xin 2026 S01E02 720p WEB-DL H265.mkv"
+        data = {"title": title}
+        self._invoke_from_module("app.chain.transfer.execution", FakeEvent(data))
+        self.assertEqual(data["name"], "不慕浮华守本心")
+        self.assertEqual(data["year"], "2026")
+        self.assertEqual(data["season"], 1)
+        self.assertEqual(data["episode"], 2)
+        self.assertEqual(data["tmdb_id"], 987654)
+        self.assertEqual(data["source_plugin"], "AgentRecognizeHelper")
+        self.assertEqual(seen, [raw_candidate])
+
+        history = self.plugin._history_snapshot()
+        self.assertEqual(history["total_hits"], 1)
+        self.assertEqual(history["recent"][0]["result"], "不慕浮华守本心 (2026) S01E02 TMDB:987654")
+        usage = self.plugin._usage_snapshot()
+        self.assertEqual(usage["call_count"], 1)
+        self.assertEqual(usage["success_count"], 1)
+        self.assertEqual(usage["total_tokens"], 1290)
+
+        self.assertEqual(len(FakePluginBase.notifications), 1)
+        message = FakePluginBase.notifications[0]
+        self.assertEqual(message["title"], "智能体辅助识别 · 识别成功")
+        self.assertIn("AI 识别成功并经 TMDB 校验，结果已回填给 MoviePilot。", message["text"])
+        self.assertIn("识别结果：不慕浮华守本心 (2026) S01E02 TMDB:987654", message["text"])
+        self.assertIn("TMDB ID：987654", message["text"])
+        page_text = self._page_text(self.plugin.get_page())
+        self.assertIn("不慕浮华守本心 (2026) S01E02 TMDB:987654", page_text)
+        self.assertIn("仅在整理/入库流程执行", page_text)
+
+        # 同一原始文件名再次触发时命中缓存：复用已校验中文名与 TMDB ID，不再调用模型或 TMDB。
+        cached = {"title": title}
+        self._invoke_from_module("app.chain.transfer.execution", FakeEvent(cached))
+        self.assertEqual(cached["name"], "不慕浮华守本心")
+        self.assertEqual(cached["tmdb_id"], 987654)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(len(FakePluginBase.notifications), 1)
+        self.assertEqual(self.plugin._usage_snapshot()["call_count"], 1)
+        self.assertEqual(self.plugin._usage_snapshot()["success_count"], 1)
+
+    def test_tmdb_verification_failure_does_not_write_event_and_reports_failure(self) -> None:
+        """AI 有候选但 TMDB 未验证时不回填，计入失败调用、保留错误并可发失败通知。"""
+        self._init({"notify": True, "notify_success": False, "notify_failure": True})
+        self.next_result = self.make_result(
+            "模型猜的片名", "2026", 1, 2, 0.90, self.token_cls(200, 20, 220)
+        )
+
+        def reject(candidate: Any) -> Any:
+            """模拟 TMDB 找不到可信候选。"""
+            raise self.plugin_module.TMDBMatchError("TMDB 未验证到匹配条目")
+
+        self.plugin_module.resolve_with_tmdb = reject
+        data = {"title": "无法验证的文件.S01E02.mkv"}
+        self.plugin.recognize(FakeEvent(data))
+        self.assertEqual(data, {"title": "无法验证的文件.S01E02.mkv"})
+        self.assertEqual(self.plugin._cache_count(), 0)
+        self.assertEqual(self.plugin._history_snapshot()["total_hits"], 0)
+        usage = self.plugin._usage_snapshot()
+        self.assertEqual(usage["call_count"], 1)
+        self.assertEqual(usage["failed_count"], 1)
+        self.assertEqual(usage["success_count"], 0)
+        self.assertEqual(usage["total_tokens"], 220)
+        self.assertIsNotNone(self.plugin._last_error)
+        assert self.plugin._last_error is not None
+        self.assertIn("未通过 TMDB 校验", self.plugin._last_error["message"])
+        self.assertEqual(len(FakePluginBase.notifications), 1)
+        message = FakePluginBase.notifications[0]
+        self.assertEqual(message["title"], "智能体辅助识别 · 识别失败")
+        self.assertIn("TMDB 未验证到匹配条目", message["text"])
+        self.assertIn("Token：输入 200 / 输出 20 / 合计 220", message["text"])
+        self.assertTrue(
+            any("TMDB 校验失败" in text for _level, text in self.fake_logger.messages)
+        )
+
+    def test_unexpected_tmdb_exception_is_isolated(self) -> None:
+        """TMDB 校验出现非预期异常时只记录失败，不向事件总线抛出异常。"""
+        self._init()
+        self.next_result = self.make_result(
+            "某片", "2026", 1, 1, 0.9, self.token_cls(300, 30, 330)
+        )
+
+        def explode(candidate: Any) -> Any:
+            """模拟校验器内部异常。"""
+            raise RuntimeError("unexpected tmdb bug")
+
+        self.plugin_module.resolve_with_tmdb = explode
+        data = {"title": "校验异常文件.S01E01.mkv"}
+        self.plugin.recognize(FakeEvent(data))
+        self.assertEqual(data, {"title": "校验异常文件.S01E01.mkv"})
+        self.assertEqual(self.plugin._usage_snapshot()["failed_count"], 1)
+        self.assertEqual(self.plugin._usage_snapshot()["total_tokens"], 330)
+        self.assertIsNotNone(self.plugin._last_error)
+        assert self.plugin._last_error is not None
+        self.assertIn("TMDB 校验过程发生异常", self.plugin._last_error["message"])
+        self.assertIn("unexpected tmdb bug", self.plugin._last_error["message"])
 
     def test_page_reports_disabled_state_and_missing_model_warning(self) -> None:
         """未启用时显示停用提示；模型未配置时显示警告但仍安全返回页面。"""

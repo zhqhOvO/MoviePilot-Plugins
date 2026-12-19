@@ -1,9 +1,9 @@
 {
   "AgentRecognizeHelper": {
     "name": "智能体辅助识别",
-    "description": "在整理识别阶段直接调用 MoviePilot 内置智能助手所配置的 LLM，解析原生无法识别的文件名并回填片名、年份、季集；支持 Token 用量统计与识别通知。",
+    "description": "仅在整理/入库流程调用 MoviePilot 内置智能助手所配置的 LLM 解析原生无法识别的文件名，并经内置 TMDB 校验后回填官方中文名、年份、TMDB ID 与季集；支持 Token 用量统计与识别通知。",
     "labels": "AI,识别,LLM,整理辅助,智能助手",
-    "version": "1.1.1",
+    "version": "1.2.0",
     "icon": "Moviepilot_A.png",
     "author": "zhqhOvO",
     "level": 1,
@@ -11,6 +11,7 @@
     "system_version": ">=3.0.0",
     "plugin_readme": "https://raw.githubusercontent.com/zhqhOvO/MoviePilot-Plugins/main/README.md",
     "history": {
+      "v1.2.0": "限定仅在整理/入库流程执行，避免订阅、搜索、RSS、下载等后台识别触发 AI；AI 结果经 MoviePilot 内置 TMDB 校验，优先输出官方中文名、无中文名时回退英文，回填片名、年份、真实 TMDB ID 与季集，历史与成功通知显示 TMDB ID。",
       "v1.1.1": "新增原生优先保护：检测到 MoviePilot 开启 RECOGNIZE_PLUGIN_FIRST（优先使用辅助识别）时主动跳过 AI 调用并在日志与详情页提示，避免插件抢在原生识别前写回结果；仅关闭该选项后作为原生识别失败后的兜底执行。",
       "v1.1.0": "新增识别通知与 Token 用量统计：支持成功、失败/低置信度通知及失败节流；累计并持久化输入、输出、总 Token 与调用结果次数；详情页新增 Token 统计卡片和每条识别记录的 Token 列。",
       "v1.0.1": "修复详情页识别记录表格排版：时间、置信度、来源列固定宽度且不换行，标题与识别结果列均衡分配宽度并自动换行。",
