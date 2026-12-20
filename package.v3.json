@@ -27,7 +27,7 @@
     "version": "0.2.0",
     "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Frontend/refs/heads/v2/src/assets/images/misc/u115.png",
     "author": "OpenAI",
-    "release": false,
+    "release": true,
     "system_version": ">=3.2.12",
     "level": 1,
     "v3t": false,
