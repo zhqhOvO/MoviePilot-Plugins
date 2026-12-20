@@ -19,5 +19,21 @@
       "v1.0.1": "修复详情页识别记录表格排版：时间、置信度、来源列固定宽度且不换行，标题与识别结果列均衡分配宽度并自动换行。",
       "v1.0.0": "初始版本：监听 NameRecognize，直接调用系统内置智能助手模型识别文件名，校验并回填片名、年份、季集，支持置信度阈值、超时、内存缓存和最近记录。"
     }
+  },
+  "StrmLinkGuard": {
+    "name": "StrmLinkGuard",
+    "description": "安全核对本地 STRM 与 MoviePilot 115 媒体库，远端明确缺失后清理 STRM 与 mediainfo 配套文件",
+    "labels": "工具,云盘",
+    "version": "0.2.0",
+    "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Frontend/refs/heads/v2/src/assets/images/misc/u115.png",
+    "author": "OpenAI",
+    "release": false,
+    "system_version": ">=3.2.12",
+    "level": 1,
+    "v3t": false,
+    "history": {
+      "0.2.0": "按 MoviePilot v3 StorageChain 严格查询与分页目录遍历合同实现；增加 fail-closed、路径安全校验、演练/清理 API、定时任务、精确 mediainfo 配套规则和测试。"
+    },
+    "plugin_readme": "https://raw.githubusercontent.com/zhqhOvO/MoviePilot-Plugins/main/plugins.v3/strmlinkguard/README.md"
   }
 }

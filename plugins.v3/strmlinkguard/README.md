@@ -1,0 +1,103 @@
+# StrmLinkGuard
+
+StrmLinkGuard 用于核对本地 STRM 媒体目录与 MoviePilot 已配置的 115 存储实例。当远端映射目录已被完整列举，并且本地 STRM 的对应媒体文件在远端明确不存在时，插件才会把该 STRM 列入候选；默认只演练不删除。
+
+## 交付内容
+
+```text
+StrmLinkGuard/
+├─ package.v3.json
+├─ plugins.v3/
+│  └─ strmlinkguard/
+│     ├─ __init__.py       # MoviePilot v3 插件适配层
+│     └─ core.py           # 与宿主无关的扫描、配对、fail-closed 和清理核心
+├─ tests/
+│  ├─ conftest.py
+│  ├─ requirements.txt
+│  └─ v3/strmlinkguard/test_core.py
+├─ ADAPTATION_NOTES.md
+└─ README.md
+```
+
+## 安装
+
+1. 保持 `plugins.v3/strmlinkguard` 的目录结构，把它复制到 MoviePilot 使用的插件目录/插件仓库的 `plugins.v3` 下；`package.v3.json` 放在该插件包根目录。
+2. 在 MoviePilot 中重新扫描、安装或重载插件。
+3. 先在 MoviePilot 的存储设置中配置 115 Cookie，确认 115 存储实例能正常浏览目录。
+4. 启用 StrmLinkGuard，选择对应的 115 存储实例。插件不会读取或保存 Cookie，而是通过 `StorageChain` 调用宿主存储能力。
+
+## 默认配置
+
+- 本地目录：`/strm`
+- 115 媒体库目录：`/媒体库`
+- 定时任务：每天 `03:00`，服务器本地时区
+- 演练模式：开启
+- 允许真实删除：关闭
+- 隔离目录：关闭
+- 配套文件：同目录、同 STRM 逻辑文件名的 `-mediainfo.json` 或 `.mediainfo.json`
+- 远端媒体扩展名：`.mkv,.mp4,.avi,.m4v,.mov,.wmv,.mpg,.mpeg,.ts,.m2ts,.webm,.flv,.iso`
+
+### 映射示例
+
+```json
+[
+  {"name": "主媒体库", "local": "/strm", "remote": "/媒体库"}
+]
+```
+
+多组映射：
+
+```json
+[
+  {"name": "电影", "local": "/strm/movies", "remote": "/媒体库/电影"},
+  {"name": "剧集", "local": "/strm/tv", "remote": "/媒体库/剧集"}
+]
+```
+
+## 配对规则
+
+- `Movie.strm` 可以对应远端 `Movie.mkv`、`Movie.mp4` 等；如果同一相对目录出现多个扩展名候选，则判为歧义并保留。
+- `Movie.mkv.strm` 优先按完整逻辑名 `Movie.mkv` 对应远端同名文件；不会把 `Movie.mp4` 当成同一个文件。
+- 比较时统一 Unicode NFC、大小写和路径分隔符；目录必须在组内按相对路径对应。
+- STRM 文件内容中的 URL 不参与存在性判断。
+- 只处理失效 `.strm` 和明确配置的同目录 mediainfo 文件，不会删除 `.nfo`、海报、字幕或整个剧集目录。
+- 部分剧集缺失时按单集处理，不会因一集缺失删除整季。
+
+## 手动入口
+
+插件 API 由 MoviePilot 宿主统一挂载，使用登录令牌调用：
+
+- `POST /preview`：扫描并生成拟处理清单，不删除（实际 URL 前缀由 MoviePilot 宿主统一挂载）
+- `POST /clean`：扫描并按配置执行；只有 `dry_run=false` 且 `allow_delete=true` 才会处理文件
+- `GET /status`：查看实时进度、汇总和每个跳过/处理原因
+- `POST /stop`：请求停止当前任务
+
+同一插件实例同一时间只允许一个扫描/清理任务。
+
+## 推荐启用顺序
+
+1. 保持默认演练模式，先调用 `preview`。
+2. 查看 `status` 中的 `scan.details`，重点确认 `missing`、`skipped`、`unknown` 和 `candidate_files`。
+3. 确认命名规则和映射都正确后，关闭演练模式并打开允许真实删除。
+4. 如果希望通过定时任务执行，保持“启用定时任务”；默认每天 03:00。仍建议保留演练模式观察一轮。
+
+## 安全边界
+
+- 远端严格查询失败、Cookie/授权失败、超时、限流、目录遍历异常、返回条目类型异常、目录结果为未知、路径越界或匹配歧义：均按未知处理并保留本地文件。
+- 本地映射根目录和目标文件不能是符号链接；禁止经过符号链接操作；目标必须解析在允许根目录内。
+- 执行前核对文件设备号、inode、大小和纳秒修改时间；扫描后被替换的文件不删除。
+- 映射根目录相互重叠时拒绝整个扫描，避免重复或扩大删除范围。
+- 隔离模式可把文件移动到配置目录下的 `mapping-N/<原相对路径>`，不覆盖已有目标；默认关闭，因为你当前选择的是直接删除。
+- 插件停用时会请求后台任务停止；正在等待的宿主存储请求返回后才会结束，未完成映射不会进入清理。
+
+## 测试
+
+核心测试文件覆盖：远端存在不删、远端缺失删除 STRM 与 mediainfo、远端异常 fail-closed、路径越界、跨平台大小写/Unicode、多映射、演练模式、重复执行幂等、部分剧集缺失按集处理。
+
+在有 pytest 的 MoviePilot/开发环境中运行：
+
+```text
+python -m pytest -q tests/v3/strmlinkguard
+```
+
+当前交付环境没有安装 pytest 和完整 MoviePilot 运行时，因此本次只做了 Python AST 解析、核心模块编译以及核心逻辑 smoke 验证；没有声称在真实 115 账号或 MoviePilot 进程中完成集成测试。

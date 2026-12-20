@@ -287,3 +287,13 @@ python -X utf8 -m unittest discover -s tests/v3/agentrecognizehelper -p "test_*.
 - 若原生已解析出与 AI 完全相同的片名和年份，MoviePilot 会认为无需重新识别；本插件无法绕过该判断。
 - 仅当 `RECOGNIZE_PLUGIN_FIRST=false`（原生优先）时插件才会调用 AI。若该选项为 `true`，为保证不抢在原生识别前，本插件会暂停 AI 功能；这是 MoviePilot 的全局识别顺序，不能由插件在单次失败后再次获得回调，因此必须关闭该选项。
 - 标准片名中如包含 `.`，MoviePilot 写回辅助识别结果时会把点替换为空格，这是宿主行为。
+
+---
+
+## StrmLinkGuard
+
+StrmLinkGuard 用于通过 MoviePilot 的 StorageChain 核对本地 STRM 与 115 媒体库目录；默认只扫描，只有显式开启真实删除和允许删除后才会清理失效 STRM 及其对应的 mediainfo.json 文件。远端状态未知、遍历不完整或路径安全校验失败时会 fail-closed，不删除本地文件。
+
+- 插件目录：plugins.v3/strmlinkguard
+- 详细说明：[plugins.v3/strmlinkguard/README.md](plugins.v3/strmlinkguard/README.md)
+- 适配说明：[plugins.v3/strmlinkguard/ADAPTATION_NOTES.md](plugins.v3/strmlinkguard/ADAPTATION_NOTES.md)

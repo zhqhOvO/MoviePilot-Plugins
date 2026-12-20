@@ -1317,7 +1317,7 @@ class AgentRecognizeHelperPluginTests(unittest.TestCase):
     def test_class_attributes_match_v3_package_metadata(self) -> None:
         """类名、目录名、版本、名称、描述、图标、作者与 V3 包索引保持一致。"""
         package = json.loads(PACKAGE_FILE.read_text(encoding="utf-8"))
-        self.assertEqual(list(package), ["AgentRecognizeHelper"])
+        self.assertIn(self.plugin_cls.__name__, package)
         entry = package[self.plugin_cls.__name__]
         self.assertEqual(self.plugin_cls.__name__.lower(), "agentrecognizehelper")
         self.assertEqual(entry["name"], self.plugin_cls.plugin_name)
