@@ -25,7 +25,7 @@
     "name": "StrmLinkGuard",
     "description": "安全核对本地 STRM 与 MoviePilot 115 媒体库，远端明确缺失后清理 STRM 与 mediainfo 配套文件",
     "labels": "工具,云盘",
-    "version": "0.4.0",
+    "version": "0.4.1",
     "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Frontend/refs/heads/v2/src/assets/images/misc/u115.png",
     "author": "OpenAI",
     "release": true,
@@ -33,6 +33,7 @@
     "level": 1,
     "v3t": false,
     "history": {
+      "0.4.1": "重排任务完成通知：按来源、执行模式、扫描统计和处理结果分区展示，增加千位分隔，并区分演练、物理删除和隔离数量。",
       "0.4.0": "新增安全清理空文件夹选项：仅逐级删除本次成功处理文件后变空的目录，保留映射根目录和仍有内容的目录；汉化任务进度阶段。",
       "0.3.0": "配置页改为调用 MoviePilot 插件 SDK 原生选择本地与 115 目录，保留多组映射；整理表单排版并新增实时扫描/清理详情页。",
       "0.2.0": "按 MoviePilot v3 StorageChain 严格查询与分页目录遍历合同实现；增加 fail-closed、路径安全校验、演练/清理 API、定时任务、精确 mediainfo 配套规则和测试。"

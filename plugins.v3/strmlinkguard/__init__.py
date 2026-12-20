@@ -17,6 +17,7 @@ from app.sdk.plugin import _PluginBase
 from app.sdk.services import StorageHelper
 
 from .core import ApplyReport, GuardError, GuardScanner, RemoteItem, ScanCancelled, apply_groups
+from .notifications import format_notification
 
 
 DEFAULT_MAPPINGS = [{"name": "主媒体库", "local": "/strm", "remote": "/媒体库"}]
@@ -143,7 +144,7 @@ class StrmLinkGuard(_PluginBase):
     plugin_name = "StrmLinkGuard"
     plugin_desc = "安全扫描本地 STRM 与 MoviePilot 存储中的媒体文件，确认远端缺失后按规则清理。"
     plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Frontend/refs/heads/v2/src/assets/images/misc/u115.png"
-    plugin_version = "0.4.0"
+    plugin_version = "0.4.1"
     plugin_author = "OpenAI"
     author_url = "https://github.com/jxxghp/MoviePilot"
     plugin_config_prefix = "strmlinkguard_"
@@ -469,12 +470,7 @@ class StrmLinkGuard(_PluginBase):
         if not self._as_bool(self._config.get("notify", False)):
             return
         try:
-            text = (
-                f"来源：{source}\n扫描 {scan.get('scanned', 0)} 个 STRM；有效 {scan.get('valid', 0)}；"
-                f"确认缺失 {scan.get('missing', 0)}；跳过/未知 {scan.get('skipped', 0) + scan.get('unknown_mappings', 0)}。\n"
-                f"删除 STRM {apply.get('deleted_strm', 0)}；处理文件 {apply.get('deleted_files', 0) + apply.get('quarantined_files', 0)}；"
-                f"清理空目录 {apply.get('deleted_dirs', 0)}；演练={apply.get('dry_run', True)}。"
-            )
+            text = format_notification(source, scan, apply)
             self.post_message(mtype=MessageType.Plugin, title="StrmLinkGuard 扫描结果", text=text)
         except Exception as exc:
             logger.warning(f"StrmLinkGuard 发送通知失败：{exc}")
