@@ -229,6 +229,7 @@ onMounted(loadStorages)
         <div class="safety-option"><v-switch v-model="config.dry_run" color="warning" label="演练模式" hide-details inset /><span>开启时只扫描并列出候选文件，不执行删除（默认开启）。</span></div>
         <div class="safety-option"><v-switch v-model="config.allow_delete" color="error" label="允许真实删除" hide-details inset /><span>还必须关闭演练模式；请先检查扫描预览结果。</span></div>
         <div class="safety-option"><v-switch v-model="config.quarantine_enabled" color="primary" label="使用隔离目录" hide-details inset /><span>开启后移动文件而非直接物理删除。</span></div>
+        <div class="safety-option"><v-switch v-model="config.cleanup_empty_dirs" color="primary" label="删除后清理空文件夹" hide-details inset /><span>只逐级删除本次处理后变空的目录；目录内还有任何文件或子目录就保留，映射根目录不会删除。</span></div>
         <v-text-field v-model="config.quarantine_dir" class="quarantine-input" label="隔离目录" placeholder="隔离模式下填写安全目录" :disabled="!config.quarantine_enabled" variant="outlined" density="comfortable" hide-details />
       </div>
     </section>

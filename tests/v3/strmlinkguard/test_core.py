@@ -187,3 +187,164 @@ def test_same_stem_multiple_remote_extensions_is_ambiguous(tmp_path: Path):
     assert report.missing == 0
     assert report.groups == []
     assert report.skipped == 1
+
+
+def test_cleanup_removes_only_newly_empty_nested_dirs_and_never_mapping_root(tmp_path: Path):
+    root = tmp_path / "strm"
+    media_dir = root / "电影" / "已失效影片"
+    media_dir.mkdir(parents=True)
+    (media_dir / "Movie.strm").write_text("x", encoding="utf-8")
+    (media_dir / "Movie-mediainfo.json").write_text("{}", encoding="utf-8")
+    report = scanner(MockRemote({"/媒体库": []})).scan(
+        [{"name": "x", "local": str(root), "remote": "/媒体库"}], "115"
+    )
+
+    result = apply_groups(report.groups, dry_run=False, allow_delete=True)
+
+    assert result.deleted_files == 2
+    assert result.deleted_dirs == 2
+    assert not media_dir.exists()
+    assert not (root / "电影").exists()
+    assert root.is_dir()
+
+
+def test_cleanup_preserves_directory_with_unrelated_file(tmp_path: Path):
+    root = tmp_path / "strm"
+    media_dir = root / "电影" / "影片"
+    media_dir.mkdir(parents=True)
+    (media_dir / "Movie.strm").write_text("x", encoding="utf-8")
+    poster = media_dir / "poster.jpg"
+    poster.write_bytes(b"keep")
+    report = scanner(MockRemote({"/媒体库": []})).scan(
+        [{"name": "x", "local": str(root), "remote": "/媒体库"}], "115"
+    )
+
+    result = apply_groups(report.groups, dry_run=False, allow_delete=True)
+
+    assert result.deleted_files == 1
+    assert result.deleted_dirs == 0
+    assert any(detail.get("status") == "kept_dir" for detail in result.details)
+    assert poster.exists()
+    assert media_dir.is_dir()
+
+
+def test_cleanup_does_not_touch_preexisting_unrelated_empty_directory(tmp_path: Path):
+    root = tmp_path / "strm"
+    root.mkdir()
+    historical_empty = root / "OldEmpty"
+    historical_empty.mkdir()
+    target_dir = root / "NewlyEmpty"
+    target_dir.mkdir()
+    (target_dir / "Movie.strm").write_text("x", encoding="utf-8")
+    report = scanner(MockRemote({"/媒体库": []})).scan(
+        [{"name": "x", "local": str(root), "remote": "/媒体库"}], "115"
+    )
+
+    result = apply_groups(report.groups, dry_run=False, allow_delete=True)
+
+    assert result.deleted_dirs == 1
+    assert historical_empty.is_dir()
+    assert not target_dir.exists()
+    assert root.is_dir()
+
+
+def test_cleanup_can_be_disabled_without_affecting_file_cleanup(tmp_path: Path):
+    root = tmp_path / "strm"
+    media_dir = root / "MovieFolder"
+    media_dir.mkdir(parents=True)
+    strm = media_dir / "Movie.strm"
+    strm.write_text("x", encoding="utf-8")
+    report = scanner(MockRemote({"/媒体库": []})).scan(
+        [{"name": "x", "local": str(root), "remote": "/媒体库"}], "115"
+    )
+
+    result = apply_groups(report.groups, dry_run=False, allow_delete=True, cleanup_empty_dirs=False)
+
+    assert result.deleted_files == 1
+    assert result.deleted_dirs == 0
+    assert not strm.exists()
+    assert media_dir.is_dir()
+
+
+def test_dry_run_does_not_remove_files_or_directories(tmp_path: Path):
+    root = tmp_path / "strm"
+    media_dir = root / "MovieFolder"
+    media_dir.mkdir(parents=True)
+    strm = media_dir / "Movie.strm"
+    strm.write_text("x", encoding="utf-8")
+    report = scanner(MockRemote({"/媒体库": []})).scan(
+        [{"name": "x", "local": str(root), "remote": "/媒体库"}], "115"
+    )
+
+    result = apply_groups(report.groups, dry_run=True, allow_delete=True)
+
+    assert result.dry_run is True
+    assert result.deleted_dirs == 0
+    assert strm.exists()
+    assert media_dir.is_dir()
+
+
+def test_quarantine_removes_source_dirs_only_after_successful_move(tmp_path: Path):
+    root = tmp_path / "strm"
+    media_dir = root / "MovieFolder"
+    media_dir.mkdir(parents=True)
+    (media_dir / "Movie.strm").write_text("x", encoding="utf-8")
+    quarantine = tmp_path / "quarantine"
+    report = scanner(MockRemote({"/媒体库": []})).scan(
+        [{"name": "x", "local": str(root), "remote": "/媒体库"}], "115"
+    )
+
+    result = apply_groups(
+        report.groups,
+        dry_run=False,
+        allow_delete=True,
+        quarantine_enabled=True,
+        quarantine_root=str(quarantine),
+    )
+
+    assert result.quarantined_files == 1
+    assert result.deleted_dirs == 1
+    assert not media_dir.exists()
+    assert (quarantine / "mapping-1" / "MovieFolder" / "Movie.strm").exists()
+    assert root.is_dir()
+
+
+def test_mapping_root_level_strm_is_removed_but_root_is_preserved(tmp_path: Path):
+    root = tmp_path / "strm"
+    root.mkdir()
+    strm = root / "Movie.strm"
+    strm.write_text("x", encoding="utf-8")
+    report = scanner(MockRemote({"/媒体库": []})).scan(
+        [{"name": "x", "local": str(root), "remote": "/媒体库"}], "115"
+    )
+
+    result = apply_groups(report.groups, dry_run=False, allow_delete=True)
+
+    assert result.deleted_files == 1
+    assert result.deleted_dirs == 0
+    assert not strm.exists()
+    assert root.is_dir()
+
+
+def test_directory_replaced_after_scan_is_not_removed(tmp_path: Path):
+    root = tmp_path / "strm"
+    media_dir = root / "MovieFolder"
+    media_dir.mkdir(parents=True)
+    strm = media_dir / "Movie.strm"
+    strm.write_text("x", encoding="utf-8")
+    report = scanner(MockRemote({"/媒体库": []})).scan(
+        [{"name": "x", "local": str(root), "remote": "/媒体库"}], "115"
+    )
+    moved = root / "OriginalFolder"
+    media_dir.rename(moved)
+    media_dir.mkdir()
+    replacement = media_dir / "Movie.strm"
+    replacement.write_text("x", encoding="utf-8")
+
+    result = apply_groups(report.groups, dry_run=False, allow_delete=True)
+
+    assert result.deleted_files == 0
+    assert result.skipped >= 1
+    assert replacement.exists()
+    assert media_dir.is_dir()
+    assert moved.is_dir()

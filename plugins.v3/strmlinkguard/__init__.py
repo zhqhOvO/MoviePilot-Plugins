@@ -34,6 +34,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "schedule_cron": "0 3 * * *",
     "quarantine_enabled": False,
     "quarantine_dir": "",
+    "cleanup_empty_dirs": True,
     "notify": False,
 }
 
@@ -142,7 +143,7 @@ class StrmLinkGuard(_PluginBase):
     plugin_name = "StrmLinkGuard"
     plugin_desc = "安全扫描本地 STRM 与 MoviePilot 存储中的媒体文件，确认远端缺失后按规则清理。"
     plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Frontend/refs/heads/v2/src/assets/images/misc/u115.png"
-    plugin_version = "0.3.0"
+    plugin_version = "0.4.0"
     plugin_author = "OpenAI"
     author_url = "https://github.com/jxxghp/MoviePilot"
     plugin_config_prefix = "strmlinkguard_"
@@ -278,6 +279,7 @@ class StrmLinkGuard(_PluginBase):
                     {"component": "VSwitch", "props": {"model": "dry_run", "label": "演练模式（默认开启，不删除）"}},
                     {"component": "VSwitch", "props": {"model": "allow_delete", "label": "允许真实删除（还需关闭演练模式）"}},
                     {"component": "VSwitch", "props": {"model": "quarantine_enabled", "label": "使用隔离目录替代物理删除"}},
+                    {"component": "VSwitch", "props": {"model": "cleanup_empty_dirs", "label": "删除文件后清理因此变空的目录"}},
                     {"component": "VTextField", "props": {"model": "quarantine_dir", "label": "隔离目录（隔离模式必填）", "placeholder": "/strm-quarantine"}},
                     {"component": "VSwitch", "props": {"model": "schedule_enabled", "label": "启用定时任务"}},
                     {"component": "VTextField", "props": {"model": "schedule_cron", "label": "定时规则（5 段 cron，默认每天 03:00）", "hint": "例如 0 3 * * *。演练模式下定时任务不会删除。", "persistentHint": True}},
@@ -431,6 +433,7 @@ class StrmLinkGuard(_PluginBase):
                 allow_delete=self._as_bool(self._config.get("allow_delete", False)),
                 quarantine_enabled=self._as_bool(self._config.get("quarantine_enabled", False)),
                 quarantine_root=str(self._config.get("quarantine_dir") or "").strip() or None,
+                cleanup_empty_dirs=self._as_bool(self._config.get("cleanup_empty_dirs", True), True),
                 stop_event=stop_event,
             )
             apply_dict = apply_report.as_dict()
@@ -470,7 +473,7 @@ class StrmLinkGuard(_PluginBase):
                 f"来源：{source}\n扫描 {scan.get('scanned', 0)} 个 STRM；有效 {scan.get('valid', 0)}；"
                 f"确认缺失 {scan.get('missing', 0)}；跳过/未知 {scan.get('skipped', 0) + scan.get('unknown_mappings', 0)}。\n"
                 f"删除 STRM {apply.get('deleted_strm', 0)}；处理文件 {apply.get('deleted_files', 0) + apply.get('quarantined_files', 0)}；"
-                f"演练={apply.get('dry_run', True)}。"
+                f"清理空目录 {apply.get('deleted_dirs', 0)}；演练={apply.get('dry_run', True)}。"
             )
             self.post_message(mtype=MessageType.Plugin, title="StrmLinkGuard 扫描结果", text=text)
         except Exception as exc:
@@ -489,8 +492,8 @@ class StrmLinkGuard(_PluginBase):
     @staticmethod
     def _log_apply(report: ApplyReport) -> None:
         logger.info(
-            "StrmLinkGuard 清理汇总 dry_run=%s deleted_strm=%d deleted_files=%d quarantined=%d already_missing=%d skipped=%d",
-            report.dry_run, report.deleted_strm, report.deleted_files, report.quarantined_files, report.already_missing, report.skipped,
+            "StrmLinkGuard 清理汇总 dry_run=%s deleted_strm=%d deleted_files=%d deleted_dirs=%d quarantined=%d already_missing=%d skipped=%d",
+            report.dry_run, report.deleted_strm, report.deleted_files, report.deleted_dirs, report.quarantined_files, report.already_missing, report.skipped,
         )
         for detail in report.details:
             logger.info("StrmLinkGuard 文件操作 status=%s path=%s reason=%s", detail.get("status"), detail.get("path"), detail.get("reason"))

@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { progressPhaseLabel } from '../utils.js'
 
 const props = defineProps({
   api: { type: Object, default: () => ({}) },
@@ -53,7 +54,7 @@ async function refresh() {
 }
 async function start(action) {
   if (running.value || busy.value) return
-  if (action === 'clean' && !window.confirm('按当前配置重新扫描并处理失效 STRM。若已关闭演练并允许真实删除，符合规则的 STRM 与 mediainfo 文件会被删除。是否继续？')) return
+  if (action === 'clean' && !window.confirm('按当前配置重新扫描并处理失效 STRM。若已关闭演练并允许真实删除，符合规则的 STRM 与 mediainfo 文件会被删除，并按配置清理因此变空的文件夹。是否继续？')) return
   busy.value = action
   errorMessage.value = ''
   try {
@@ -80,7 +81,7 @@ async function stop() {
   }
 }
 function statusText(value) {
-  return ({ missing: '远端缺失', would_delete: '演练候选', deleted: '已删除', quarantined: '已隔离', skipped: '已跳过', unknown: '状态未知', valid: '有效', excluded: '已排除', already_missing: '已不存在', stopped: '已停止' })[value] || value || '—'
+  return ({ missing: '远端缺失', would_delete: '演练候选', deleted: '已删除', deleted_dir: '已删除空文件夹', kept_dir: '文件夹仍有内容，已保留', quarantined: '已隔离', skipped: '已跳过', unknown: '状态未知', valid: '有效', excluded: '已排除', already_missing: '已不存在', stopped: '已停止' })[value] || value || '—'
 }
 onMounted(refresh)
 onUnmounted(() => { disposed = true; if (timer) window.clearTimeout(timer) })
@@ -101,7 +102,7 @@ onUnmounted(() => { disposed = true; if (timer) window.clearTimeout(timer) })
         <v-spacer /><v-btn variant="outlined" prepend-icon="mdi-refresh" :loading="loading" @click="refresh">刷新</v-btn>
       </div>
       <div v-if="running" class="progress-box">
-        <div class="progress-label"><span>{{ state.progress?.phase || '准备中' }}</span><span>{{ state.progress?.done || 0 }}<template v-if="state.progress?.total"> / {{ state.progress.total }}</template><template v-if="percent !== undefined"> · {{ percent }}%</template></span></div>
+        <div class="progress-label"><span>{{ progressPhaseLabel(state.progress?.phase) }}</span><span>{{ state.progress?.done || 0 }}<template v-if="state.progress?.total"> / {{ state.progress.total }}</template><template v-if="percent !== undefined"> · {{ percent }}%</template></span></div>
         <v-progress-linear :model-value="percent" :indeterminate="percent === undefined" color="primary" rounded height="7" />
       </div>
       <div class="actions">
@@ -117,6 +118,7 @@ onUnmounted(() => { disposed = true; if (timer) window.clearTimeout(timer) })
       <article class="metric"><span>确认缺失</span><strong class="bad">{{ state.scan.missing || 0 }}</strong></article>
       <article class="metric"><span>跳过 / 未知</span><strong>{{ Number(state.scan.skipped || 0) + Number(state.scan.unknown_mappings || 0) }}</strong></article>
       <article v-if="state.apply && Object.keys(state.apply).length" class="metric"><span>{{ state.apply.dry_run ? '拟处理文件' : '已处理文件' }}</span><strong>{{ state.apply.dry_run ? (state.scan.candidate_files || 0) : (Number(state.apply.deleted_files || 0) + Number(state.apply.quarantined_files || 0)) }}</strong></article>
+      <article v-if="state.apply && Object.keys(state.apply).length" class="metric"><span>清理空文件夹</span><strong>{{ state.apply.deleted_dirs || 0 }}</strong></article>
     </section>
 
     <section class="panel">

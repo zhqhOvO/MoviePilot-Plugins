@@ -11,6 +11,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   schedule_cron: '0 3 * * *',
   quarantine_enabled: false,
   quarantine_dir: '',
+  cleanup_empty_dirs: true,
   notify: false,
 })
 
@@ -18,6 +19,15 @@ export const DEFAULT_MAPPINGS = Object.freeze([
   Object.freeze({ name: '主媒体库', local: '/strm', remote: '/媒体库' }),
 ])
 
+export function progressPhaseLabel(phase) {
+  const key = String(phase ?? '').trim().toLowerCase()
+  const labels = {
+    idle: '准备中',
+    queued: '等待任务启动',
+    remote: '扫描远端媒体库',
+  }
+  return labels[key] || String(phase || '准备中')
+}
 export function parseMappings(raw) {
   try {
     const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw

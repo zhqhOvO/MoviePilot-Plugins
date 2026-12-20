@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildDirectoryPickerRequest, filterStorageOptions, parseMappings, resolveDirectorySelection, serializeMappings } from './utils.js'
+import { buildDirectoryPickerRequest, filterStorageOptions, parseMappings, progressPhaseLabel, resolveDirectorySelection, serializeMappings } from './utils.js'
 
 test('读取和保存多组目录映射时保留名称与路径', () => {
   const input = '[{"name":"电影","local":"/strm/movie","remote":"/媒体库/电影"},{"name":"剧集","local":"/strm/tv","remote":"/媒体库/剧集"}]'
@@ -42,4 +42,12 @@ test('只接受所选存储实例内的目录结果；取消或异常不写入�
   assert.equal(resolveDirectorySelection({ success: false, code: 'CANCELLED' }, 'local').cancelled, true)
   assert.match(resolveDirectorySelection({ status: 'completed', success: true, data: [{ storage: 'another', type: 'dir', path: '/x' }] }, 'local').error, /存储不一致/)
   assert.match(resolveDirectorySelection({ status: 'completed', success: true, data: [{ storage: 'local', type: 'file', path: '/x' }] }, 'local').error, /不是目录/)
+})
+
+test('任务进度阶段显示中文；未知阶段保留原文以便诊断', () => {
+  assert.equal(progressPhaseLabel('queued'), '等待任务启动')
+  assert.equal(progressPhaseLabel('remote'), '扫描远端媒体库')
+  assert.equal(progressPhaseLabel('REMOTE'), '扫描远端媒体库')
+  assert.equal(progressPhaseLabel(''), '准备中')
+  assert.equal(progressPhaseLabel('future-phase'), 'future-phase')
 })

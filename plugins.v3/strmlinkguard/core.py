@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import fnmatch
 import os
 import stat
@@ -87,6 +88,7 @@ class ScanReport:
 class ApplyReport:
     deleted_files: int = 0
     deleted_strm: int = 0
+    deleted_dirs: int = 0
     quarantined_files: int = 0
     already_missing: int = 0
     skipped: int = 0
@@ -97,6 +99,7 @@ class ApplyReport:
         return {
             "deleted_files": self.deleted_files,
             "deleted_strm": self.deleted_strm,
+            "deleted_dirs": self.deleted_dirs,
             "quarantined_files": self.quarantined_files,
             "already_missing": self.already_missing,
             "skipped": self.skipped,
@@ -240,6 +243,15 @@ def _stamp_matches(stamp: FileStamp, root: Path) -> bool:
         and int(st.st_size) == stamp.size
         and int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1_000_000_000))) == stamp.mtime_ns
     )
+
+
+def _directory_identity(path: Path, root: Path) -> tuple[int, int]:
+    """Return the identity of a safe, in-root directory without following links."""
+    safe = ensure_under_root(path, root)
+    st = os.lstat(safe)
+    if not stat.S_ISDIR(st.st_mode):
+        raise GuardError(f"目标不是普通目录：{safe}")
+    return int(st.st_dev), int(st.st_ino)
 
 
 def _should_exclude(relative: str, patterns: Iterable[str]) -> bool:
@@ -488,6 +500,7 @@ def apply_groups(
     allow_delete: bool,
     quarantine_enabled: bool = False,
     quarantine_root: Optional[str] = None,
+    cleanup_empty_dirs: bool = True,
     stop_event: Optional[threading.Event] = None,
 ) -> ApplyReport:
     report = ApplyReport(dry_run=bool(dry_run or not allow_delete))
@@ -522,13 +535,17 @@ def apply_groups(
         quarantine_candidate.mkdir(parents=True, exist_ok=True)
         quarantine_base = quarantine_candidate.resolve(strict=True)
 
+    # Only directories that contained a file actually moved/deleted are candidates.
+    # Ancestors are considered only after their child directory was removed.
+    candidate_dirs: dict[Path, tuple[Path, tuple[int, int]]] = {}
+
     for group in groups:
         if stop_event.is_set():
             report.skipped += 1
             report.details.append({"path": group.relative_strm, "status": "stopped", "reason": "收到停止请求"})
             break
-        root = Path(group.local_root).resolve(strict=True)
         try:
+            root = Path(group.local_root).resolve(strict=True)
             checked: list[tuple[FileStamp, Path]] = []
             for stamp in group.files:
                 safe = ensure_under_root(stamp.path, root)
@@ -544,6 +561,7 @@ def apply_groups(
                 try:
                     if not _stamp_matches(stamp, root):
                         raise GuardError("文件在执行前发生变化")
+                    parent_identity = _directory_identity(source.parent, root) if cleanup_empty_dirs and source.parent != root else None
                     if quarantine_base is not None:
                         relative = Path(stamp.path).absolute().relative_to(root)
                         destination = quarantine_base / f"mapping-{group.mapping_index + 1}" / relative
@@ -554,10 +572,14 @@ def apply_groups(
                             raise GuardError(f"隔离目标已存在，拒绝覆盖：{safe_destination}")
                         source.rename(safe_destination)
                         report.quarantined_files += 1
+                        if parent_identity is not None:
+                            candidate_dirs[source.parent] = (root, parent_identity)
                         report.details.append({"path": str(source), "status": "quarantined", "reason": "按配置保留相对路径移动到隔离目录", "destination": str(safe_destination)})
                     else:
                         source.unlink()
                         report.deleted_files += 1
+                        if parent_identity is not None:
+                            candidate_dirs[source.parent] = (root, parent_identity)
                         if source.suffix.casefold() == ".strm":
                             report.deleted_strm += 1
                         report.details.append({"path": str(source), "status": "deleted", "reason": group.reason})
@@ -570,4 +592,39 @@ def apply_groups(
         except Exception as exc:
             report.skipped += 1
             report.details.append({"path": group.relative_strm, "status": "skipped", "reason": f"整组文件未处理：{exc}"})
+
+    if cleanup_empty_dirs and candidate_dirs:
+        pending_dirs = set(candidate_dirs)
+        while pending_dirs:
+            if stop_event.is_set():
+                report.details.append({"status": "stopped", "reason": "收到停止请求，未继续清理空目录"})
+                break
+            directory = max(pending_dirs, key=lambda item: len(item.parts))
+            pending_dirs.remove(directory)
+            root, expected_identity = candidate_dirs[directory]
+            try:
+                current_identity = _directory_identity(directory, root)
+                if current_identity != expected_identity:
+                    raise GuardError("目录在文件处理期间被替换，拒绝删除")
+                os.rmdir(directory)  # 原子操作：非空目录只会失败，不会递归删除内容。
+                report.deleted_dirs += 1
+                report.details.append({"path": str(directory), "status": "deleted_dir", "reason": "本次处理移走/删除文件后目录为空"})
+                if directory.parent != root and _is_path_under(directory.parent, root):
+                    try:
+                        parent_identity = _directory_identity(directory.parent, root)
+                        candidate_dirs.setdefault(directory.parent, (root, parent_identity))
+                        pending_dirs.add(directory.parent)
+                    except Exception as exc:
+                        report.details.append({"path": str(directory.parent), "status": "skipped", "reason": f"上级目录安全检查失败，保留目录：{exc}"})
+            except FileNotFoundError:
+                report.details.append({"path": str(directory), "status": "already_missing", "reason": "目录已不存在，未做额外处理"})
+            except OSError as exc:
+                if exc.errno in {errno.ENOTEMPTY, errno.EEXIST} or getattr(exc, "winerror", None) == 145:
+                    report.details.append({"path": str(directory), "status": "kept_dir", "reason": "目录仍含有文件或子目录，予以保留"})
+                else:
+                    report.skipped += 1
+                    report.details.append({"path": str(directory), "status": "skipped", "reason": f"空目录清理失败，目录已保留：{exc}"})
+            except Exception as exc:
+                report.skipped += 1
+                report.details.append({"path": str(directory), "status": "skipped", "reason": f"空目录安全检查失败，目录已保留：{exc}"})
     return report
