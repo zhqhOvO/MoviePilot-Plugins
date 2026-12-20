@@ -16,7 +16,10 @@ from app.sdk.logging import logger
 from app.sdk.plugin import _PluginBase
 from app.sdk.services import StorageHelper
 
-from .core import ApplyReport, GuardError, GuardScanner, RemoteItem, ScanCancelled, apply_groups, apply_remote_duplicates
+from .core import (
+    ApplyReport, GuardError, GuardScanner, RemoteDuplicateGroup, RemoteItem, ScanCancelled,
+    apply_groups, apply_manual_remote_delete, apply_remote_duplicates,
+)
 from .notifications import DEFAULT_NOTIFICATION_TEMPLATE, format_notification
 
 
@@ -26,7 +29,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "enabled": False,
     "storage_id": "",
     "mappings_json": json.dumps(DEFAULT_MAPPINGS, ensure_ascii=False, indent=2),
-    "dry_run": True,
     "allow_delete": False,
     "media_extensions": DEFAULT_EXTENSIONS,
     "sidecar_suffixes": "-mediainfo.json,.mediainfo.json",
@@ -229,7 +231,7 @@ class StrmLinkGuard(_PluginBase):
     plugin_name = "STRM 链接守卫"
     plugin_desc = "安全扫描本地 STRM 与 MoviePilot 存储中的媒体文件，确认远端缺失后按规则清理。"
     plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Frontend/refs/heads/v2/src/assets/images/misc/u115.png"
-    plugin_version = "0.5.2"
+    plugin_version = "0.5.3"
     plugin_author = "OpenAI"
     author_url = "https://github.com/jxxghp/MoviePilot"
     plugin_config_prefix = "strmlinkguard_"
@@ -253,6 +255,7 @@ class StrmLinkGuard(_PluginBase):
         self._worker: Optional[threading.Thread] = None
         self._run_id: Optional[str] = None
         self._job_state: dict[str, Any] = self._initial_job_state("尚未运行")
+        self._manual_remote_groups: dict[str, RemoteDuplicateGroup] = {}
 
     @staticmethod
     def _initial_job_state(message: str) -> dict[str, Any]:
@@ -290,6 +293,11 @@ class StrmLinkGuard(_PluginBase):
                 incoming.update(saved)
         elif isinstance(config, dict):
             incoming.update(config)
+        legacy_dry_run = incoming.pop("dry_run", None)  # 0.5.3：移除旧的演练模式配置
+        if self._as_bool(legacy_dry_run, False):
+            # 旧版演练开启时，即使 allow_delete 曾经打开，也不允许升级后静默开始删除。
+            incoming["allow_delete"] = False
+            logger.warning("StrmLinkGuard 升级后已关闭旧配置中的真实清理权限；请检查预览并在设置中重新明确开启")
         self._config = incoming
         self._enabled = self._as_bool(incoming.get("enabled", False))
         self._stop_event = threading.Event()
@@ -297,6 +305,7 @@ class StrmLinkGuard(_PluginBase):
             self._running = False
             self._run_id = None
             self._job_state = self._initial_job_state("等待手动或定时扫描")
+            self._manual_remote_groups = {}
 
     def get_state(self) -> bool:
         return self._enabled
@@ -362,15 +371,14 @@ class StrmLinkGuard(_PluginBase):
                         },
                     },
                     {"component": "VTextarea", "props": {"model": "exclude_rules", "label": "排除规则（每行一个 glob，相对于本地映射根目录）", "rows": 3}},
-                    {"component": "VSwitch", "props": {"model": "dry_run", "label": "演练模式（默认开启，不删除）"}},
-                    {"component": "VSwitch", "props": {"model": "allow_delete", "label": "允许真实删除（还需关闭演练模式）"}},
+                    {"component": "VSwitch", "props": {"model": "allow_delete", "label": "允许执行真实删除"}},
                     {"component": "VSwitch", "props": {"model": "quarantine_enabled", "label": "使用隔离目录替代物理删除"}},
                     {"component": "VSwitch", "props": {"model": "cleanup_empty_dirs", "label": "删除文件后清理因此变空的目录"}},
-                    {"component": "VSwitch", "props": {"model": "remote_dedupe_enabled", "label": "按修改时间处理远端重复媒体（默认关闭）"}},
-                    {"component": "VSwitch", "props": {"model": "remote_allow_delete", "label": "允许删除远端较旧重复媒体（需同时关闭演练并开启真实删除）"}},
+                    {"component": "VSwitch", "props": {"model": "remote_dedupe_enabled", "label": "自动按修改时间去重远端媒体（默认关闭）"}},
+                    {"component": "VSwitch", "props": {"model": "remote_allow_delete", "label": "允许删除远端重复文件（需同时开启真实删除）"}},
                     {"component": "VTextField", "props": {"model": "quarantine_dir", "label": "隔离目录（隔离模式必填）", "placeholder": "/strm-quarantine"}},
                     {"component": "VSwitch", "props": {"model": "schedule_enabled", "label": "启用定时任务"}},
-                    {"component": "VTextField", "props": {"model": "schedule_cron", "label": "定时规则（5 段 cron，默认每天 03:00）", "hint": "例如 0 3 * * *。演练模式下定时任务不会删除。", "persistentHint": True}},
+                    {"component": "VTextField", "props": {"model": "schedule_cron", "label": "定时规则（5 段 cron，默认每天 03:00）", "hint": "例如 0 3 * * *。任务会按“允许真实清理”开关执行。", "persistentHint": True}},
                     {"component": "VSwitch", "props": {"model": "notify", "label": "任务完成后发送 MoviePilot 通知"}},
                     {"component": "VTextarea", "props": {"model": "notification_template", "label": "通知模板（Jinja2）", "rows": 12, "hint": "支持 {{ 变量 }} 与 {% if 条件 %}...{% endif %}；留空使用默认模板。", "persistentHint": True}},
                 ],
@@ -382,7 +390,7 @@ class StrmLinkGuard(_PluginBase):
             state = json.loads(json.dumps(self._job_state, ensure_ascii=False, default=str))
         return [
             {"component": "VAlert", "props": {"type": "info", "variant": "tonal", "text": f"当前状态：{state.get('status')}；{state.get('message')}。"}},
-            {"component": "VAlert", "props": {"type": "info", "variant": "tonal", "text": "手动入口（宿主插件 API 前缀下）：POST /preview（扫描预览）、POST /clean（按配置执行）、GET /status（进度）、POST /stop（停止）。"}},
+            {"component": "VAlert", "props": {"type": "info", "variant": "tonal", "text": "手动入口（宿主插件 API 前缀下）：POST /preview（扫描预览）、POST /clean（重新扫描并按配置执行）、POST /remote-delete（删除手动勾选的远端文件）、GET /status（进度）、POST /stop（停止）。"}},
             {"component": "VAlert", "props": {"type": "warning", "variant": "tonal", "text": "安全策略：远端鉴权失败、超时、限流、遍历不完整、路径不安全或匹配歧义时全部保留，不作删除判断。"}},
         ]
 
@@ -398,7 +406,8 @@ class StrmLinkGuard(_PluginBase):
         return [
             {"path": "/status", "endpoint": self.api_status, "methods": ["GET"], "auth": "bear", "summary": "查询扫描进度和结果"},
             {"path": "/preview", "endpoint": self.api_preview, "methods": ["POST"], "auth": "bear", "summary": "启动只扫描预览"},
-            {"path": "/clean", "endpoint": self.api_clean, "methods": ["POST"], "auth": "bear", "summary": "启动扫描并按显式安全配置清理"},
+            {"path": "/clean", "endpoint": self.api_clean, "methods": ["POST"], "auth": "bear", "summary": "重新扫描后按显式安全配置清理"},
+            {"path": "/remote-delete", "endpoint": self.api_remote_delete, "methods": ["POST"], "auth": "bear", "summary": "按用户选择删除同名远端重复文件"},
             {"path": "/stop", "endpoint": self.api_stop, "methods": ["POST"], "auth": "bear", "summary": "请求停止当前任务"},
         ]
 
@@ -424,6 +433,105 @@ class StrmLinkGuard(_PluginBase):
 
     def api_clean(self) -> dict[str, Any]:
         return self._start_job("clean", "manual")
+
+    def api_remote_delete(self, group_id: str, fileids_json: str, confirm: bool = False) -> dict[str, Any]:
+        if not confirm:
+            return {"accepted": False, "message": "缺少明确确认，未删除任何文件"}
+        if not self._enabled:
+            return {"accepted": False, "message": "插件尚未启用"}
+        if not self._as_bool(self._config.get("allow_delete", False)):
+            return {"accepted": False, "message": "请先在设置中开启“允许执行真实删除”"}
+        if not self._as_bool(self._config.get("remote_allow_delete", False)):
+            return {"accepted": False, "message": "请先在设置中开启“允许删除远端重复文件”"}
+        try:
+            selected_fileids = json.loads(fileids_json)
+        except Exception:
+            return {"accepted": False, "message": "删除列表格式无效，请重新扫描后重试"}
+        if not isinstance(selected_fileids, list) or not all(isinstance(item, (str, int)) for item in selected_fileids):
+            return {"accepted": False, "message": "删除列表格式无效，请重新扫描后重试"}
+        selected_fileids = [str(item).strip() for item in selected_fileids if str(item).strip()]
+        if not selected_fileids:
+            return {"accepted": False, "message": "请至少勾选一个要删除的文件"}
+        with self._state_lock:
+            if self._running:
+                return {"accepted": False, "message": "当前已有扫描/清理任务运行，请等待结束后再操作"}
+            group = self._manual_remote_groups.get(str(group_id or ""))
+            if group is None:
+                return {"accepted": False, "message": "重复组已失效，请重新扫描后再选择"}
+            candidate_ids = [str(item.fileid or "").strip() for item in group.candidates]
+            if len(set(selected_fileids)) != len(selected_fileids) or not set(selected_fileids).issubset(set(candidate_ids)):
+                return {"accepted": False, "message": "所选文件与扫描结果不一致，请重新扫描后再选择"}
+            if len(selected_fileids) >= len(candidate_ids):
+                return {"accepted": False, "message": "至少要保留一个远端文件"}
+            previous = self._job_state
+            self._running = True
+            self._stop_event = threading.Event()
+            run_id = uuid.uuid4().hex
+            event = self._stop_event
+            self._run_id = run_id
+            self._job_state = dict(previous)
+            self._job_state.update({
+                "status": "queued", "message": "已接受手动远端重复文件删除任务",
+                "mode": "manual_remote_delete", "source": "manual",
+                "progress": {"phase": "queued", "done": 0, "total": len(selected_fileids)},
+                "started_at": datetime.now().astimezone().isoformat(), "finished_at": None, "apply": {},
+            })
+            worker = threading.Thread(
+                target=self._run_manual_remote_delete, args=(run_id, event, group, selected_fileids),
+                name="StrmLinkGuardManualRemoteDelete", daemon=True,
+            )
+            self._worker = worker
+            worker.start()
+        return {"accepted": True, "run_id": run_id, "message": "已启动所选远端文件删除任务；通过 /status 查看结果"}
+
+    def _run_manual_remote_delete(
+        self, run_id: str, stop_event: threading.Event, group: RemoteDuplicateGroup, selected_fileids: list[str]
+    ) -> None:
+        started = time.monotonic()
+        try:
+            self._set_progress(run_id, "remote_delete", 0, len(selected_fileids))
+            remote = _MoviePilotRemoteStorage(stop_event=stop_event)
+            result = apply_manual_remote_delete(
+                group, selected_fileids, remote,
+                allow_delete=(self._as_bool(self._config.get("allow_delete", False)) and self._as_bool(self._config.get("remote_allow_delete", False))),
+                stop_event=stop_event,
+                progress=lambda done, total: self._set_progress(run_id, "remote_delete", done, total),
+            )
+            apply_dict = result.as_dict()
+            apply_dict.update({
+                "remote_deleted_files": result.deleted_files,
+                "remote_already_missing": result.already_missing,
+                "remote_skipped": result.skipped,
+                "remote_candidate_files": len(selected_fileids),
+                "remote_dry_run": result.dry_run,
+            })
+            with self._state_lock:
+                if self._run_id == run_id:
+                    self._job_state.update({
+                        "status": "stopped" if stop_event.is_set() else "completed",
+                        "message": "手动远端重复文件处理完成",
+                        "progress": {"phase": "remote_delete", "done": len(selected_fileids), "total": len(selected_fileids)},
+                        "finished_at": datetime.now().astimezone().isoformat(), "apply": apply_dict,
+                    })
+            logger.info(
+                "StrmLinkGuard 手动远端重复处理 group=%s selected=%d deleted=%d already_missing=%d skipped=%d elapsed=%.2fs",
+                group.group_id, len(selected_fileids), result.deleted_files, result.already_missing, result.skipped, time.monotonic() - started,
+            )
+            for detail in result.details:
+                logger.info("StrmLinkGuard 手动远端文件处理 status=%s path=%s reason=%s", detail.get("status"), detail.get("path"), detail.get("reason"))
+        except ScanCancelled as exc:
+            with self._state_lock:
+                if self._run_id == run_id:
+                    self._job_state.update({"status": "stopped", "message": str(exc), "finished_at": datetime.now().astimezone().isoformat()})
+        except Exception as exc:
+            logger.error("StrmLinkGuard 手动远端删除失败：%s", exc, exc_info=True)
+            with self._state_lock:
+                if self._run_id == run_id:
+                    self._job_state.update({"status": "failed", "message": str(exc), "finished_at": datetime.now().astimezone().isoformat()})
+        finally:
+            with self._state_lock:
+                if self._run_id == run_id:
+                    self._running = False
 
     def api_stop(self) -> dict[str, Any]:
         with self._state_lock:
@@ -456,6 +564,7 @@ class StrmLinkGuard(_PluginBase):
                 "scan": {},
                 "apply": {},
             }
+            self._manual_remote_groups = {}
             worker = threading.Thread(target=self._run_job, args=(run_id, event, mode, source), name="StrmLinkGuard", daemon=True)
             self._worker = worker
             worker.start()
@@ -513,12 +622,15 @@ class StrmLinkGuard(_PluginBase):
                 progress=lambda phase, done, total: self._set_progress(run_id, phase, done, total),
             )
             report = scanner.scan(mappings, storage_id)
+            with self._state_lock:
+                if self._run_id == run_id:
+                    self._manual_remote_groups = {group.group_id: group for group in report.manual_remote_groups}
             scan_dict = report.as_dict()
             self._log_scan(report, source)
             if stop_event.is_set():
                 raise ScanCancelled("任务已停止；未开始清理")
 
-            effective_dry_run = mode == "preview" or self._as_bool(self._config.get("dry_run", True), True)
+            effective_dry_run = mode == "preview"
             allow_delete = self._as_bool(self._config.get("allow_delete", False))
             apply_report = apply_groups(
                 report.groups,

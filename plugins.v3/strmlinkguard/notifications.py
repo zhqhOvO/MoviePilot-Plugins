@@ -30,7 +30,7 @@ DEFAULT_NOTIFICATION_TEMPLATE = """任务来源：{{ source_label }}
 【处理结果】{% if dry_run %}
 • 拟处理 STRM：{{ missing|count }}
 • 拟处理文件总数：{{ candidate_files|count }}（含 STRM 和配套文件）
-• 空文件夹：演练模式下不会清理
+• 空文件夹：扫描预览不会清理
 {% elif quarantined_files > 0 %}
 • 物理删除文件：{{ deleted_files|count }}（含 STRM 和配套文件）
 • 移入隔离区文件：{{ quarantined_files|count }}（含 STRM 和配套文件）
@@ -73,7 +73,7 @@ def _context(source: str, scan: dict[str, Any], apply: dict[str, Any]) -> dict[s
         "source": source,
         "source_label": source_label,
         "dry_run": dry_run,
-        "mode_label": "演练（未执行删除）" if dry_run else "真实清理",
+        "mode_label": "扫描预览（未执行删除）" if dry_run else "真实清理",
         "skipped_total": skipped_total,
         "remote_candidate_files": _number(apply.get("remote_candidate_files", scan.get("remote_candidate_files", 0))),
         "remote_dry_run": bool(apply.get("remote_dry_run", True)),
@@ -85,7 +85,7 @@ def _context(source: str, scan: dict[str, Any], apply: dict[str, Any]) -> dict[s
     values.update(apply)
     values["source"] = source
     values["source_label"] = source_label
-    values["mode_label"] = "演练（未执行删除）" if dry_run else "真实清理"
+    values["mode_label"] = "扫描预览（未执行删除）" if dry_run else "真实清理"
     values["skipped_total"] = skipped_total
     values["remote_candidate_files"] = _number(apply.get("remote_candidate_files", scan.get("remote_candidate_files", 0)))
     values["remote_dry_run"] = bool(apply.get("remote_dry_run", True))

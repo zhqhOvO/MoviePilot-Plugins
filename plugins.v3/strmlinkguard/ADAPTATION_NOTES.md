@@ -22,6 +22,7 @@
 - `init_plugin(config)` 接收并应用插件配置；`get_state()` 返回插件状态。
 - 基类 `get_form()` 合同返回 `(页面配置, 默认数据)`，`get_page()` 合同返回传统 Vuetify 页面配置。本插件通过 `get_render_mode()` 选择 Vue 联邦模式；当前 `get_form()` 只提供默认配置数据，实际配置与详情页由 Vue 组件渲染。
 - `get_api()` 返回 `path / endpoint / methods / auth / summary` 描述，由 MoviePilot 统一注册路由，插件不自行创建 APIRouter。
+- MoviePilot v3 动态路由适配器将插件端点交给 FastAPI `add_api_route`；因此 /remote-delete 的标量参数按 FastAPI 查询参数读取，前端通过 URLSearchParams 传组 ID、JSON 文件 ID 列表及显式确认。
 - `get_service()` 返回 `id / name / trigger / func / kwargs`；定时任务使用宿主调度器。插件停用或重载时由 `stop_service()` 请求后台任务停止。
 - 多实例存储插件声明 `supports_storage_instances = True`。
 
@@ -84,7 +85,7 @@ hostSdk.files.select({
 
 已完成：
 
-- Python 核心与通知格式测试 22 项通过（包括空目录清理安全边界和演练/删除/隔离通知）。
+- Python 核心与通知格式测试通过（包括空目录清理、远端重复文件手动选择及通知格式）。
 - 前端映射/SDK 参数与中文进度阶段测试 6 项通过。
 - Vue 联邦生产构建通过，产物包含 `dist/assets/remoteEntry.js`。
 - 已对照宿主接口合同检查插件适配代码；以上构建和 mock 测试不等于真实账号端到端验收。
@@ -94,4 +95,4 @@ hostSdk.files.select({
 - 未在真实 MoviePilot 进程中加载插件，也未使用真实 115 存储授权和媒体目录执行扫描/删除。
 - 未进行 MoviePilot 内嵌页面浏览器端到端与视觉验收；若前端 SDK 注入行为不同，需按实际小版本合同适配。
 
-安装后先保持演练模式，检查预览明细、映射和 `mediainfo.json` 配对结果；确认无误前不要打开真实删除。
+扫描预览始终不会删除。确认预览和目录映射正确后，才在设置中显式开启真实清理权限；旧版演练模式为开启时，升级会先关闭旧的真实清理权限，避免静默启用删除。

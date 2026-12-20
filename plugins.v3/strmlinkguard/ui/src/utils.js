@@ -2,7 +2,6 @@ export const DEFAULT_CONFIG = Object.freeze({
   enabled: false,
   storage_id: '',
   mappings_json: '[{"name":"主媒体库","local":"/strm","remote":"/媒体库"}]',
-  dry_run: true,
   allow_delete: false,
   media_extensions: '.mkv,.mp4,.avi,.m4v,.mov,.wmv,.mpg,.mpeg,.ts,.m2ts,.webm,.flv,.iso',
   sidecar_suffixes: '-mediainfo.json,.mediainfo.json',
@@ -27,7 +26,8 @@ export function progressPhaseLabel(phase) {
   const labels = {
     idle: '准备中',
     queued: '等待任务启动',
-    remote: '扫描远端媒体库',
+    remote: '重新扫描远端媒体库',
+    remote_delete: '按选择处理远端文件',
   }
   return labels[key] || String(phase || '准备中')
 }

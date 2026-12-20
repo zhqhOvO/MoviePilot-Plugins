@@ -8,6 +8,7 @@ from strmlinkguard.core import (
     RemoteItem,
     RemoteUnknown,
     apply_groups,
+    apply_manual_remote_delete,
     apply_remote_duplicates,
 )
 
@@ -531,3 +532,116 @@ def test_remote_dedupe_rechecks_newest_identity_before_deleting(tmp_path: Path):
     assert result.skipped == 1
     assert remote.deleted_ids == []
     assert "身份已变化" in result.details[0]["reason"]
+
+
+def test_manual_duplicate_group_is_available_when_auto_dedupe_is_disabled(tmp_path: Path):
+    root = tmp_path / "strm"
+    root.mkdir()
+    (root / "Movie.strm").write_text("x", encoding="utf-8")
+    first = remote_file("115", "/媒体库/Movie.mkv", fileid="first", modify_time=100)
+    second = remote_file("115", "/媒体库/Movie.mkv", fileid="second", modify_time=200)
+    remote = MockRemote({"/媒体库": [first, second]})
+
+    report = scanner(remote).scan([
+        {"name": "x", "local": str(root), "remote": "/媒体库"}
+    ], "115")
+
+    assert report.valid == 1
+    assert report.skipped == 0
+    assert len(report.manual_remote_groups) == 1
+    group = report.manual_remote_groups[0]
+    snapshot = report.as_dict()
+    assert snapshot["manual_remote_duplicate_groups"] == 1
+    assert {item["fileid"] for item in snapshot["manual_remote_groups"][0]["candidates"]} == {"first", "second"}
+
+    result = apply_manual_remote_delete(group, ["first"], remote, allow_delete=True)
+
+    assert result.deleted_files == 1
+    assert remote.deleted_ids == ["first"]
+    assert [item.fileid for item in remote.items["/媒体库"]] == ["second"]
+
+
+def test_manual_duplicate_delete_requires_leaving_one_file(tmp_path: Path):
+    root = tmp_path / "strm"
+    root.mkdir()
+    (root / "Movie.strm").write_text("x", encoding="utf-8")
+    files = [
+        remote_file("115", "/媒体库/Movie.mkv", fileid="a", modify_time=100),
+        remote_file("115", "/媒体库/Movie.mkv", fileid="b", modify_time=200),
+    ]
+    remote = MockRemote({"/媒体库": files})
+    group = scanner(remote).scan([
+        {"name": "x", "local": str(root), "remote": "/媒体库"}
+    ], "115").manual_remote_groups[0]
+
+    result = apply_manual_remote_delete(group, ["a", "b"], remote, allow_delete=True)
+
+    assert result.deleted_files == 0
+    assert result.skipped == 1
+    assert "至少必须保留一个" in result.details[0]["reason"]
+    assert remote.deleted_ids == []
+
+
+def test_manual_duplicate_delete_fails_closed_when_remote_recheck_fails(tmp_path: Path):
+    root = tmp_path / "strm"
+    root.mkdir()
+    (root / "Movie.strm").write_text("x", encoding="utf-8")
+    remote = MockRemote({"/媒体库": [
+        remote_file("115", "/媒体库/Movie.mkv", fileid="a", modify_time=100),
+        remote_file("115", "/媒体库/Movie.mkv", fileid="b", modify_time=200),
+    ]})
+    group = scanner(remote).scan([
+        {"name": "x", "local": str(root), "remote": "/媒体库"}
+    ], "115").manual_remote_groups[0]
+    remote.fail = TimeoutError("timeout")
+
+    result = apply_manual_remote_delete(group, ["a"], remote, allow_delete=True)
+
+    assert result.deleted_files == 0
+    assert result.skipped == 1
+    assert remote.deleted_ids == []
+    assert remote.items["/媒体库"]
+
+
+def test_manual_duplicate_delete_rejects_stale_identity_and_unrelated_fileid(tmp_path: Path):
+    root = tmp_path / "strm"
+    root.mkdir()
+    (root / "Movie.strm").write_text("x", encoding="utf-8")
+    first = remote_file("115", "/媒体库/Movie.mkv", fileid="a", modify_time=100)
+    second = remote_file("115", "/媒体库/Movie.mkv", fileid="b", modify_time=200)
+    remote = MockRemote({"/媒体库": [first, second]})
+    group = scanner(remote).scan([
+        {"name": "x", "local": str(root), "remote": "/媒体库"}
+    ], "115").manual_remote_groups[0]
+
+    invalid = apply_manual_remote_delete(group, ["other"], remote, allow_delete=True)
+    assert invalid.deleted_files == 0
+    assert invalid.skipped == 1
+    assert remote.deleted_ids == []
+
+    remote.items["/媒体库"] = [
+        remote_file("115", "/媒体库/Movie.mkv", fileid="a", modify_time=101),
+        second,
+    ]
+    stale = apply_manual_remote_delete(group, ["a"], remote, allow_delete=True)
+    assert stale.deleted_files == 0
+    assert stale.skipped == 1
+    assert remote.deleted_ids == []
+
+
+def test_manual_duplicate_normalizes_unicode_name_and_case(tmp_path: Path):
+    root = tmp_path / "strm"
+    root.mkdir()
+    (root / "Café.strm").write_text("x", encoding="utf-8")
+    remote = MockRemote({"/媒体库": [
+        remote_file("115", "/媒体库/Café.mkv", fileid="composed", modify_time=100),
+        remote_file("115", "/媒体库/CAFE\u0301.MKV", fileid="decomposed", modify_time=200),
+    ]})
+
+    report = scanner(remote).scan([
+        {"name": "x", "local": str(root), "remote": "/媒体库"}
+    ], "115")
+
+    assert report.valid == 1
+    assert len(report.manual_remote_groups) == 1
+    assert report.manual_remote_groups[0].as_dict()["can_delete"] is True

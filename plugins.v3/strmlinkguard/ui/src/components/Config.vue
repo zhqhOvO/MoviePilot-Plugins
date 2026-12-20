@@ -13,6 +13,9 @@ const emit = defineEmits(['save', 'close', 'switch'])
 const injectedSdk = inject('moviepilot:sdk', null)
 const sdk = computed(() => props.hostSdk ?? injectedSdk)
 const config = reactive({ ...DEFAULT_CONFIG, ...props.initialConfig })
+const legacyDryRunEnabled = config.dry_run === true || config.dry_run === 1 || ['true', '1', 'yes', 'on'].includes(String(config.dry_run).toLowerCase())
+if (legacyDryRunEnabled) config.allow_delete = false
+delete config.dry_run
 const initialMappings = parseMappings(config.mappings_json)
 const mappings = ref(initialMappings.mappings.map((mapping) => ({ ...mapping })))
 const mappingError = ref(initialMappings.error)
@@ -21,7 +24,7 @@ const previousStorageId = ref(String(config.storage_id || ''))
 const loadingStorages = ref(false)
 const busyKey = ref('')
 const errorMessage = ref('')
-const infoMessage = ref('')
+const infoMessage = ref(legacyDryRunEnabled ? '已移除旧版演练模式；为防止升级后意外删除，真实清理权限已关闭。检查扫描结果后可在此页重新开启。' : '')
 
 const supportsFolderPicker = computed(() => Boolean(sdk.value?.supports?.('files.select') && sdk.value?.files?.select))
 const selectedStorage = computed(() => storageOptions.value.find((item) => item.value === config.storage_id))
@@ -127,7 +130,9 @@ function saveConfig() {
     errorMessage.value = '每组映射都必须选择或填写本地目录和 115 目录。'
     return
   }
-  emit('save', { ...config, mappings_json: serializeMappings(cleaned) })
+  const saved = { ...config, mappings_json: serializeMappings(cleaned) }
+  delete saved.dry_run
+  emit('save', saved)
 }
 
 onMounted(loadStorages)
@@ -224,14 +229,13 @@ onMounted(loadStorages)
     </section>
 
     <section class="section-card">
-      <div class="section-heading"><div class="section-icon">04</div><div><h3>清理安全</h3><p>只有明确关闭演练并开启真实删除后才会处理本地文件。</p></div></div>
+      <div class="section-heading"><div class="section-icon">04</div><div><h3>清理安全</h3><p>扫描预览始终不删除；执行清理时会重新扫描，开启相应删除权限后才会实际处理。</p></div></div>
       <div class="safety-options">
-        <div class="safety-option"><v-switch v-model="config.dry_run" color="warning" label="演练模式" hide-details inset /><span>开启时只扫描并列出候选文件，不执行删除（默认开启）。</span></div>
-        <div class="safety-option"><v-switch v-model="config.allow_delete" color="error" label="允许真实删除" hide-details inset /><span>还必须关闭演练模式；请先检查扫描预览结果。</span></div>
+        <div class="safety-option"><v-switch v-model="config.allow_delete" color="error" label="允许执行真实删除" hide-details inset /><span>开启后，“重新扫描并清理”及定时任务会处理本地失效 STRM；远端重复文件另需开启下方开关。关闭时只列出本地候选。</span></div>
         <div class="safety-option"><v-switch v-model="config.quarantine_enabled" color="primary" label="使用隔离目录" hide-details inset /><span>开启后移动文件而非直接物理删除。</span></div>
         <div class="safety-option"><v-switch v-model="config.cleanup_empty_dirs" color="primary" label="删除后清理空文件夹" hide-details inset /><span>只逐级删除本次处理后变空的目录；目录内还有任何文件或子目录就保留，映射根目录不会删除。</span></div>
-        <div class="safety-option"><v-switch v-model="config.remote_dedupe_enabled" color="primary" label="处理远端重复媒体" hide-details inset /><span>同一相对目录和逻辑文件名出现多个媒体时，按 MoviePilot 返回的修改时间只保留最新文件；缺少修改时间则保留；修改时间相同时按 fileid 稳定保留一个并将其余列入候选。</span></div>
-        <div class="safety-option"><v-switch v-model="config.remote_allow_delete" color="error" label="允许删除远端旧文件" hide-details inset /><span>仅删除已确认较旧的重复媒体；还必须关闭演练模式、开启真实删除，并且二次身份校验通过。</span></div>
+        <div class="safety-option"><v-switch v-model="config.remote_dedupe_enabled" color="primary" label="自动按修改时间去重远端媒体" hide-details inset /><span>开启后，仅在“重新扫描并清理”中自动保留修改时间最新的同名文件；修改时间缺失时全部保留，相同时按 fileid 稳定保留一个。关闭自动去重后，仍可在详情页手动选择要删除的重复文件。</span></div>
+        <div class="safety-option"><v-switch v-model="config.remote_allow_delete" color="error" label="允许删除远端重复文件" hide-details inset /><span>用于自动去重和手动勾选删除；还必须开启上方真实删除权限，并通过远端身份二次校验。</span></div>
         <v-text-field v-model="config.quarantine_dir" class="quarantine-input" label="隔离目录" placeholder="隔离模式下填写安全目录" :disabled="!config.quarantine_enabled" variant="outlined" density="comfortable" hide-details />
       </div>
     </section>

@@ -33,10 +33,10 @@ def test_dry_run_notification_reports_candidates_without_claiming_deletion():
     )
 
     assert "任务来源：定时任务" in text
-    assert "执行模式：演练（未执行删除）" in text
+    assert "执行模式：扫描预览（未执行删除）" in text
     assert "• 拟处理 STRM：1" in text
     assert "• 拟处理文件总数：2（含 STRM 和配套文件）" in text
-    assert "• 空文件夹：演练模式下不会清理" in text
+    assert "• 空文件夹：扫描预览不会清理" in text
     assert "已删除 STRM" not in text
 
 

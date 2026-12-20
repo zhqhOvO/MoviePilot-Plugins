@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildDirectoryPickerRequest, filterStorageOptions, parseMappings, progressPhaseLabel, resolveDirectorySelection, serializeMappings } from './utils.js'
+import { DEFAULT_CONFIG, buildDirectoryPickerRequest, filterStorageOptions, parseMappings, progressPhaseLabel, resolveDirectorySelection, serializeMappings } from './utils.js'
 
 test('读取和保存多组目录映射时保留名称与路径', () => {
   const input = '[{"name":"电影","local":"/strm/movie","remote":"/媒体库/电影"},{"name":"剧集","local":"/strm/tv","remote":"/媒体库/剧集"}]'
@@ -46,8 +46,16 @@ test('只接受所选存储实例内的目录结果；取消或异常不写入�
 
 test('任务进度阶段显示中文；未知阶段保留原文以便诊断', () => {
   assert.equal(progressPhaseLabel('queued'), '等待任务启动')
-  assert.equal(progressPhaseLabel('remote'), '扫描远端媒体库')
-  assert.equal(progressPhaseLabel('REMOTE'), '扫描远端媒体库')
+  assert.equal(progressPhaseLabel('remote'), '重新扫描远端媒体库')
+  assert.equal(progressPhaseLabel('REMOTE'), '重新扫描远端媒体库')
+  assert.equal(progressPhaseLabel('remote_delete'), '按选择处理远端文件')
   assert.equal(progressPhaseLabel(''), '准备中')
   assert.equal(progressPhaseLabel('future-phase'), 'future-phase')
+})
+
+
+test('真实清理不再提供演练模式配置；初始真实删除权限仍关闭', () => {
+  assert.equal(Object.hasOwn(DEFAULT_CONFIG, 'dry_run'), false)
+  assert.equal(DEFAULT_CONFIG.allow_delete, false)
+  assert.equal(DEFAULT_CONFIG.remote_allow_delete, false)
 })

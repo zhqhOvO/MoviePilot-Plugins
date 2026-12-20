@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import errno
 import fnmatch
+import hashlib
 import math
 import os
 import stat
@@ -78,6 +79,46 @@ class RemoteDeleteCandidate:
     reason: str
 
 
+@dataclass(frozen=True)
+class RemoteDuplicateGroup:
+    """同一远端父目录下名称完全相同的媒体候选，供用户逐文件选择。"""
+
+    group_id: str
+    mapping_index: int
+    mapping_name: str
+    storage: str
+    key: tuple[str, str]
+    relative_strm: str
+    candidates: tuple[RemoteItem, ...]
+
+    def as_dict(self) -> dict:
+        return {
+            "group_id": self.group_id,
+            "mapping_index": self.mapping_index,
+            "mapping_name": self.mapping_name,
+            "relative_strm": self.relative_strm,
+            "remote_directory": _remote_parent_path(self.candidates[0].path) if self.candidates else "",
+            "name": self.candidates[0].name if self.candidates else "",
+            "can_delete": (
+                len(self.candidates) >= 2
+                and all(str(item.fileid or "").strip() for item in self.candidates)
+                and len({str(item.fileid or "").strip() for item in self.candidates}) == len(self.candidates)
+            ),
+            "candidates": [
+                {
+                    "storage": item.storage,
+                    "path": item.path,
+                    "name": item.name or Path(item.path).name,
+                    "fileid": item.fileid,
+                    "size": item.size,
+                    "modify_time": item.modify_time,
+                    "modify_time_ns": item.modify_time_ns,
+                }
+                for item in self.candidates
+            ],
+        }
+
+
 @dataclass
 class ScanReport:
     scanned: int = 0
@@ -90,6 +131,7 @@ class ScanReport:
     remote_duplicate_candidates: int = 0
     groups: list[DeleteGroup] = field(default_factory=list)
     remote_groups: list[RemoteDeleteCandidate] = field(default_factory=list)
+    manual_remote_groups: list[RemoteDuplicateGroup] = field(default_factory=list)
     details: list[dict] = field(default_factory=list)
 
     def as_dict(self, detail_limit: int = 5000) -> dict:
@@ -102,6 +144,9 @@ class ScanReport:
             "unknown_mappings": self.unknown_mappings,
             "remote_duplicate_groups": self.remote_duplicate_groups,
             "remote_duplicate_candidates": self.remote_duplicate_candidates,
+            "manual_remote_duplicate_groups": len(self.manual_remote_groups),
+            "manual_remote_groups_truncated": len(self.manual_remote_groups) > detail_limit,
+            "manual_remote_groups": [group.as_dict() for group in self.manual_remote_groups[:detail_limit]],
             "candidate_groups": len(self.groups),
             "candidate_files": sum(len(group.files) for group in self.groups),
             "remote_candidate_files": len(self.remote_groups),
@@ -185,6 +230,13 @@ def normalize_remote_path(value: str) -> tuple[str, ...]:
             raise GuardError(f"远端路径包含越界片段 ..：{value}")
         parts.append(unicodedata.normalize("NFC", part))
     return tuple(parts)
+
+
+def _remote_parent_path(value: str) -> str:
+    raw_parts = [part for part in str(value or "").replace("\\", "/").split("/") if part not in ("", ".")]
+    normalize_remote_path(value)  # also rejects traversal components
+    parent = raw_parts[:-1]
+    return "/" + "/".join(parent) if parent else "/"
 
 
 def _relative_parent_key(parts: Sequence[str]) -> str:
@@ -418,6 +470,17 @@ class GuardScanner:
         return unique
 
     @staticmethod
+    def _manual_group_id(
+        mapping_index: int, mapping_name: str, relative_strm: str, key: tuple[str, str], candidates: Sequence[RemoteItem]
+    ) -> str:
+        identities = sorted(
+            str(item.fileid or "path:" + "/".join(normalize_component(part) for part in normalize_remote_path(item.path)))
+            for item in candidates
+        )
+        raw = "\0".join((str(mapping_index), mapping_name, relative_strm, key[0], key[1], *identities))
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+    @staticmethod
     def _modified_time_ns(item: RemoteItem) -> Optional[int]:
         """将 MoviePilot 公共修改时间转换为可稳定比较的纳秒整数。"""
         if item.modify_time_ns is not None:
@@ -585,10 +648,6 @@ class GuardScanner:
                     report.valid += 1
                     continue
                 if len(remote_matches) > 1:
-                    if not self.remote_dedupe_enabled:
-                        report.skipped += 1
-                        report.details.append({"path": str(path), "status": "skipped", "reason": "远端同相对目录下存在多个同名媒体候选，未启用按修改时间去重", "relative": relative, "remote_candidates": [item.path for item in remote_matches]})
-                        continue
                     normalized_names = {
                         normalize_component(item.name or Path(item.path).name)
                         for item in remote_matches
@@ -603,13 +662,28 @@ class GuardScanner:
                             "remote_candidates": [item.path for item in remote_matches],
                         })
                         continue
+                    group_id = self._manual_group_id(mapping_index, name, relative, key, remote_matches)
+                    manual_group = RemoteDuplicateGroup(
+                        group_id=group_id, mapping_index=mapping_index, mapping_name=name, storage=storage,
+                        key=key, relative_strm=relative, candidates=tuple(remote_matches),
+                    )
+                    report.manual_remote_groups.append(manual_group)
+                    report.remote_duplicate_groups += 1
+                    if not self.remote_dedupe_enabled:
+                        report.valid += 1
+                        report.details.append({
+                            "path": str(path), "status": "remote_duplicate",
+                            "reason": "远端同目录存在多个同名媒体；未启用自动去重，可在重复文件列表中手动勾选要删除的文件",
+                            "relative": relative, "remote_candidates": [item.path for item in remote_matches],
+                            "manual_group_id": group_id,
+                        })
+                        continue
                     retained, older, reason = self._newest_remote_item(remote_matches)
                     if retained is None:
                         report.skipped += 1
-                        report.details.append({"path": str(path), "status": "skipped", "reason": reason, "relative": relative, "remote_candidates": [item.path for item in remote_matches]})
+                        report.details.append({"path": str(path), "status": "skipped", "reason": reason + "；可在重复文件列表中手动选择具体文件", "relative": relative, "remote_candidates": [item.path for item in remote_matches], "manual_group_id": group_id})
                         continue
                     report.valid += 1
-                    report.remote_duplicate_groups += 1
                     dedupe_reason = f"远端同相对目录下存在 {len(remote_matches)} 个同名媒体，按修改时间保留最新文件：{retained.path}"
                     if reason:
                         dedupe_reason += f"；{reason}"
@@ -621,6 +695,7 @@ class GuardScanner:
                         "remote_retained": retained.path,
                         "remote_candidates": [item.path for item in remote_matches],
                         "remote_delete_candidates": [item.path for item in older],
+                        "manual_group_id": group_id,
                     })
                     for older_item in older:
                         identity = str(older_item.fileid or "").strip()
@@ -679,7 +754,7 @@ def apply_groups(
             report.details.append({
                 "path": group.relative_strm,
                 "status": "would_delete",
-                "reason": "演练模式或真实删除开关未显式开启",
+                "reason": "预览模式或本地真实清理开关未开启",
                 "files": [stamp.path for stamp in group.files],
             })
         return report
@@ -816,7 +891,7 @@ def apply_remote_duplicates(
             report.details.append({
                 "path": candidate.item.path,
                 "status": "would_delete_remote",
-                "reason": "演练模式或远端真实删除开关未显式开启",
+                "reason": "预览模式或远端真实删除开关未开启",
                 "retained": candidate.retained.path,
                 "mapping": candidate.mapping_name,
             })
@@ -916,4 +991,120 @@ def apply_remote_duplicates(
                 "reason": f"远端文件未删除，已保留：{exc}",
                 "retained": candidate.retained.path,
             })
+    return report
+
+
+def apply_manual_remote_delete(
+    group: RemoteDuplicateGroup,
+    selected_fileids: Sequence[str],
+    remote: RemoteStorage,
+    *,
+    allow_delete: bool,
+    stop_event: Optional[threading.Event] = None,
+    progress: Optional[Callable[[int, int], None]] = None,
+) -> RemoteApplyReport:
+    """只删除用户明确勾选的远端 fileid；每次删除前重新确认父目录与身份。"""
+    stop_event = stop_event or threading.Event()
+    report = RemoteApplyReport(dry_run=not allow_delete)
+    selected = [str(fileid).strip() for fileid in selected_fileids if str(fileid).strip()]
+    candidate_ids = [str(item.fileid or "").strip() for item in group.candidates]
+    if not allow_delete:
+        report.skipped = 1
+        report.details.append({"group_id": group.group_id, "status": "skipped", "reason": "未开启允许删除远端重复文件"})
+        return report
+    if len(group.candidates) < 2 or any(not fileid for fileid in candidate_ids) or len(set(candidate_ids)) != len(candidate_ids):
+        report.skipped = 1
+        report.details.append({"group_id": group.group_id, "status": "skipped", "reason": "扫描结果缺少唯一 fileid，不能安全地手动删除"})
+        return report
+    if not selected or len(set(selected)) != len(selected) or not set(selected).issubset(set(candidate_ids)):
+        report.skipped = 1
+        report.details.append({"group_id": group.group_id, "status": "skipped", "reason": "所选文件不属于本次扫描的重复组，或选择内容无效"})
+        return report
+    if len(selected) >= len(candidate_ids):
+        report.skipped = 1
+        report.details.append({"group_id": group.group_id, "status": "skipped", "reason": "至少必须保留一个远端文件；本组未执行删除"})
+        return report
+
+    first = group.candidates[0]
+    parent_parts = normalize_remote_path(first.path)[:-1]
+    parent_path = _remote_parent_path(first.path)
+    expected_name = normalize_component(first.name or Path(first.path).name)
+    expected_ids = set(candidate_ids)
+    selected_set = set(selected)
+    snapshot_by_id = {str(item.fileid): item for item in group.candidates}
+
+    for processed, fileid in enumerate(selected, start=1):
+        if stop_event.is_set():
+            report.skipped += 1
+            report.details.append({"group_id": group.group_id, "fileid": fileid, "status": "stopped", "reason": "收到停止请求；未继续删除"})
+            break
+        snapshot = snapshot_by_id[fileid]
+        try:
+            if snapshot.storage and snapshot.storage != group.storage:
+                raise GuardError("扫描候选存储身份与映射不一致")
+            if normalize_remote_path(snapshot.path)[:-1] != parent_parts:
+                raise GuardError("扫描候选不在同一远端目录，拒绝删除")
+            parent = remote.get_item_strict(group.storage, parent_path)
+            if parent is None or parent.type.casefold() not in {"dir", "directory", "folder"}:
+                raise GuardError(f"删除前无法确认远端父目录：{parent_path}")
+            if parent.storage and parent.storage != group.storage:
+                raise GuardError("删除前父目录存储身份不一致")
+            children = remote.list_dir(parent)
+            if children is None:
+                raise GuardError(f"删除前无法完整列举远端父目录：{parent_path}")
+            same_name = [
+                child for child in children
+                if child.type.casefold() in {"file", "fileitem"}
+                and normalize_component(child.name or Path(child.path).name) == expected_name
+            ]
+            current_by_id: dict[str, RemoteItem] = {}
+            for child in same_name:
+                child_id = str(child.fileid or "").strip()
+                if not child_id:
+                    raise GuardError("同名远端文件缺少 fileid，无法区分候选")
+                if child_id in current_by_id:
+                    raise GuardError("同名远端文件 fileid 不唯一，拒绝删除")
+                current_by_id[child_id] = child
+            current_ids = set(current_by_id)
+            if not current_ids.issubset(expected_ids):
+                raise GuardError("扫描后远端新增了同名文件，请重新扫描并选择；本次保留文件")
+            if not (current_ids - selected_set):
+                raise GuardError("当前远端目录无法确认有未选择的保留文件；本次保留文件")
+            current = current_by_id.get(fileid)
+            if current is None:
+                report.already_missing += 1
+                report.details.append({"group_id": group.group_id, "fileid": fileid, "path": snapshot.path, "status": "remote_already_missing", "reason": "用户勾选的远端文件已不存在，按幂等规则跳过"})
+                continue
+            if current.storage and current.storage != group.storage:
+                raise GuardError("待删除文件属于不同存储实例")
+            if current.path != snapshot.path:
+                raise GuardError("待删除文件路径已变化，拒绝删除")
+            if snapshot.size is not None and current.size != snapshot.size:
+                raise GuardError("待删除文件大小已变化，拒绝删除")
+            old_time = GuardScanner._modified_time_ns(snapshot)
+            current_time = GuardScanner._modified_time_ns(current)
+            if old_time is not None and current_time != old_time:
+                raise GuardError("待删除文件修改时间已变化，拒绝删除")
+            deleted = remote.delete_file(current)
+            if deleted is True:
+                report.deleted_files += 1
+                report.details.append({"group_id": group.group_id, "fileid": fileid, "path": current.path, "status": "remote_deleted", "reason": "按用户选择删除；同名组内至少保留一个其他文件"})
+            elif deleted is None:
+                report.already_missing += 1
+                report.details.append({"group_id": group.group_id, "fileid": fileid, "path": current.path, "status": "remote_already_missing", "reason": "删除前远端文件已不存在，按幂等规则跳过"})
+            else:
+                raise GuardError("StorageChain 未确认远端删除成功")
+        except ScanCancelled as exc:
+            report.skipped += 1
+            report.details.append({"group_id": group.group_id, "fileid": fileid, "path": snapshot.path, "status": "stopped", "reason": f"收到停止请求；当前远端操作未确认完成：{exc}"})
+            break
+        except FileNotFoundError:
+            report.already_missing += 1
+            report.details.append({"group_id": group.group_id, "fileid": fileid, "path": snapshot.path, "status": "remote_already_missing", "reason": "远端文件已不存在，按幂等规则跳过"})
+        except Exception as exc:
+            report.skipped += 1
+            report.details.append({"group_id": group.group_id, "fileid": fileid, "path": snapshot.path, "status": "skipped", "reason": f"远端文件未删除，已保留：{exc}"})
+        finally:
+            if progress:
+                progress(processed, len(selected))
     return report
