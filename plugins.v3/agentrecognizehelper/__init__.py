@@ -8,11 +8,10 @@ MoviePilot V3 智能体辅助识别插件。
 
 from __future__ import annotations
 
-import math
 import sys
 import threading
 import time
-from collections.abc import MutableMapping
+from collections.abc import Mapping, MutableMapping
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -31,6 +30,16 @@ from .recognizer import (
     recognize_filename,
 )
 from .tmdb_matcher import TMDBMatchError, resolve_with_tmdb
+from .config import (
+    DEFAULT_CONFIDENCE_THRESHOLD,
+    DEFAULT_TIMEOUT_SECONDS,
+    MAX_TIMEOUT_SECONDS,
+    MIN_TIMEOUT_SECONDS,
+    PluginConfig,
+    build_form,
+    to_bool,
+    to_float,
+)
 
 # 详情页保留的最近命中记录数量。
 MAX_RECENT_HITS = 30
@@ -38,12 +47,6 @@ MAX_RECENT_HITS = 30
 MAX_CACHE_ENTRIES = 500
 # 成功结果的内存缓存时长：24 小时；失败结果不缓存。
 CACHE_TTL_SECONDS = 24 * 60 * 60
-# 单次模型调用超时配置的默认值与上下限，单位为秒。
-DEFAULT_TIMEOUT_SECONDS = 120.0
-MIN_TIMEOUT_SECONDS = 10.0
-MAX_TIMEOUT_SECONDS = 300.0
-# 置信度阈值默认值与上下限；设为 0 表示不按置信度过滤。
-DEFAULT_CONFIDENCE_THRESHOLD = 0.6
 # 插件数据表中保存识别历史的键名。
 HISTORY_DATA_KEY = "ai_recognition_history"
 # 插件数据表中保存累计 Token 用量与调用统计的键名。
@@ -73,7 +76,7 @@ class AgentRecognizeHelper(_PluginBase):
         "支持 Token 用量统计与识别通知。"
     )
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.2.2"
+    plugin_version = "1.3.0"
     plugin_author = "zhqhOvO"
     author_url = "https://github.com/zhqhOvO"
     plugin_config_prefix = "agentrecognizehelper_"
@@ -97,35 +100,22 @@ class AgentRecognizeHelper(_PluginBase):
     _usage_lock: Any = None
     _failure_notify_lock: Any = None
     _failure_notify_times: Optional[Dict[str, float]] = None
+    _config: PluginConfig = PluginConfig()
 
     def init_plugin(self, config: Optional[Dict[str, Any]] = None) -> None:
-        """读取配置、重置本次运行的缓存并同步名称识别事件处理器状态。"""
-        config = config or {}
+        """读取并规范化配置，重置运行状态并同步事件处理器。"""
+        config = self._resolve_init_config(config)
         self.stop_service()
-        self._enabled = bool(config.get("enabled"))
-        self._only_organize = bool(config.get("only_organize", True))
-        self._timeout = min(
-            MAX_TIMEOUT_SECONDS,
-            max(
-                MIN_TIMEOUT_SECONDS,
-                self._to_float(config.get("timeout"), DEFAULT_TIMEOUT_SECONDS),
-            ),
-        )
-        self._confidence_threshold = min(
-            1.0,
-            max(
-                0.0,
-                self._to_float(
-                    config.get("confidence_threshold"),
-                    DEFAULT_CONFIDENCE_THRESHOLD,
-                ),
-            ),
-        )
-        prompt = str(config.get("prompt") or "").strip()
-        self._prompt = prompt or DEFAULT_PROMPT
-        self._notify = bool(config.get("notify"))
-        self._notify_on_success = bool(config.get("notify_success", True))
-        self._notify_on_failure = bool(config.get("notify_failure", False))
+        normalized = PluginConfig.from_mapping(config)
+        self._config = normalized
+        self._enabled = normalized.enabled
+        self._only_organize = normalized.only_organize
+        self._timeout = normalized.timeout
+        self._confidence_threshold = normalized.confidence_threshold
+        self._prompt = normalized.prompt
+        self._notify = normalized.notify
+        self._notify_on_success = normalized.notify_success
+        self._notify_on_failure = normalized.notify_failure
         self._cache = {}
         self._cache_lock = threading.Lock()
         self._history_lock = threading.Lock()
@@ -184,6 +174,26 @@ class AgentRecognizeHelper(_PluginBase):
         """返回插件是否处于启用状态。"""
         return bool(self._enabled)
 
+    def _resolve_init_config(self, config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        """解析宿主传入配置；未传配置时兼容读取已保存的插件配置。
+
+        MoviePilot 正常加载插件时会把配置字典传入 ``init_plugin``，但部分
+        重载路径、单元测试替身或旧版宿主可能调用 ``init_plugin(None)``。
+        此时优先读取基类提供的 ``get_config``，读取失败则安全回退为空配置。
+        """
+
+        if config is not None:
+            return dict(config) if isinstance(config, Mapping) else {}
+        getter = getattr(self, "get_config", None)
+        if not callable(getter):
+            return {}
+        try:
+            stored = getter()
+        except Exception as exc:
+            logger.debug(f"[{self.plugin_name}] 读取已保存配置失败，使用默认配置：{exc}")
+            return {}
+        return dict(stored) if isinstance(stored, Mapping) else {}
+
     @staticmethod
     def get_command() -> List[Dict[str, Any]]:
         """本插件不需要远程命令，返回空列表。"""
@@ -231,238 +241,8 @@ class AgentRecognizeHelper(_PluginBase):
         )
 
     def get_form(self) -> Tuple[List[dict], Dict[str, Any]]:
-        """返回 Vuetify JSON 配置表单以及首次打开时的默认配置。"""
-        return [
-            {
-                "component": "VForm",
-                "content": [
-                    {
-                        "component": "VRow",
-                        "content": [
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12},
-                                "content": [
-                                    {
-                                        "component": "VAlert",
-                                        "props": {
-                                            "type": "info",
-                                            "variant": "tonal",
-                                            "text": (
-                                                "本插件直接使用 MoviePilot 系统智能助手已配置的 "
-                                                "Provider、模型、API Key、Base URL 与代理，"
-                                                "不需要在插件里重复填写模型密钥。"
-                                                "只有原生识别失败（或系统开启识别插件优先）时才会调用；"
-                                                "每次调用会消耗该模型的额度，且 AI 结果可能出错，"
-                                                "请结合置信度和命中记录观察。每次真实模型调用"
-                                                "都会尝试统计输入、输出与总 Token；开启通知后"
-                                                "可通过 MoviePilot 已配置的通知渠道接收结果。"
-                                                "本插件只做原生识别失败后的兜底；若检测到系统开启"
-                                                "“优先使用辅助识别”（RECOGNIZE_PLUGIN_FIRST），"
-                                                "插件会主动跳过 AI 调用，避免抢在原生识别之前。"
-                                                "默认仅在 MoviePilot 整理/入库流程中执行，"
-                                                "AI 候选还会通过 MoviePilot 内置 TMDB 校验："
-                                                "优先使用官方中文名，没有中文名时才用英文，"
-                                                "最终回填片名、年份、TMDB ID 与季集。"
-                                            ),
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    },
-                    {
-                        "component": "VRow",
-                        "content": [
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12},
-                                "content": [
-                                    {
-                                        "component": "VSwitch",
-                                        "props": {
-                                            "model": "only_organize",
-                                            "label": "仅在整理/入库流程中执行",
-                                            "hint": "默认开启：只响应整理链（app.chain.transfer.*）触发的识别失败；订阅、搜索、RSS、下载等后台识别不调用 AI。关闭后所有影视名称辅助识别都会执行。",
-                                            "persistent-hint": True,
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    },
-                    {
-                        "component": "VRow",
-                        "content": [
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 4},
-                                "content": [
-                                    {
-                                        "component": "VSwitch",
-                                        "props": {
-                                            "model": "enabled",
-                                            "label": "启用智能体辅助识别",
-                                            "hint": "开启后监听影视名称辅助识别链式事件",
-                                            "persistent-hint": True,
-                                        },
-                                    }
-                                ],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 4},
-                                "content": [
-                                    {
-                                        "component": "VTextField",
-                                        "props": {
-                                            "model": "timeout",
-                                            "label": "单次调用超时（秒）",
-                                            "type": "number",
-                                            "min": MIN_TIMEOUT_SECONDS,
-                                            "max": MAX_TIMEOUT_SECONDS,
-                                            "step": 1,
-                                            "hint": "默认 120 秒，允许 10-300 秒",
-                                            "persistent-hint": True,
-                                        },
-                                    }
-                                ],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 4},
-                                "content": [
-                                    {
-                                        "component": "VTextField",
-                                        "props": {
-                                            "model": "confidence_threshold",
-                                            "label": "最低置信度（0-1）",
-                                            "type": "number",
-                                            "min": 0,
-                                            "max": 1,
-                                            "step": 0.05,
-                                            "hint": "默认 0.6；低于阈值不回填，填 0 表示不过滤",
-                                            "persistent-hint": True,
-                                        },
-                                    }
-                                ],
-                            },
-                        ],
-                    },
-                    {
-                        "component": "VRow",
-                        "content": [
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 4},
-                                "content": [
-                                    {
-                                        "component": "VSwitch",
-                                        "props": {
-                                            "model": "notify",
-                                            "label": "启用识别通知",
-                                            "hint": "通过 MoviePilot 已配置的通知渠道发送",
-                                            "persistent-hint": True,
-                                        },
-                                    }
-                                ],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 4},
-                                "content": [
-                                    {
-                                        "component": "VSwitch",
-                                        "props": {
-                                            "model": "notify_success",
-                                            "label": "识别成功时通知",
-                                            "hint": "真实 AI 调用成功并回填时发送；缓存命中不重复通知",
-                                            "persistent-hint": True,
-                                        },
-                                    }
-                                ],
-                            },
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 4},
-                                "content": [
-                                    {
-                                        "component": "VSwitch",
-                                        "props": {
-                                            "model": "notify_failure",
-                                            "label": "失败或低置信度时通知",
-                                            "hint": "包含超时、上游异常、格式错误和低置信度跳过；同类失败 5 分钟内最多通知一次",
-                                            "persistent-hint": True,
-                                        },
-                                    }
-                                ],
-                            },
-                        ],
-                    },
-                    {
-                        "component": "VRow",
-                        "content": [
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12},
-                                "content": [
-                                    {
-                                        "component": "VTextarea",
-                                        "props": {
-                                            "model": "prompt",
-                                            "label": "智能体识别提示词",
-                                            "rows": 14,
-                                            "auto-grow": True,
-                                            "clearable": True,
-                                            "persistent-hint": True,
-                                            "hint": (
-                                                "默认提示词要求模型只返回包含 name、year、season、"
-                                                "episode、confidence 的 JSON。一般无需修改；"
-                                                "清空保存会恢复默认提示词。"
-                                            ),
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    },
-                    {
-                        "component": "VRow",
-                        "content": [
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12},
-                                "content": [
-                                    {
-                                        "component": "VAlert",
-                                        "props": {
-                                            "type": "info",
-                                            "variant": "tonal",
-                                            "text": (
-                                                "使用前请先在 MoviePilot 系统设置中配置并确认"
-                                                "内置智能助手可以正常对话。插件不会调用外部搜索、"
-                                                "不会执行模型给出的指令，也不会改名、移动或删除文件；"
-                                                "它只解析模型返回的识别要素，再经 MoviePilot 内置"
-                                                " TMDB 校验官方中文名、年份与 TMDB ID 后交给宿主重新匹配元数据。"
-                                            ),
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    },
-                ],
-            }
-        ], {
-            "enabled": False,
-            "timeout": DEFAULT_TIMEOUT_SECONDS,
-            "confidence_threshold": DEFAULT_CONFIDENCE_THRESHOLD,
-            "prompt": DEFAULT_PROMPT,
-            "only_organize": True,
-            "notify": False,
-            "notify_success": True,
-            "notify_failure": False,
-        }
+        """返回分组后的 Vuetify JSON 配置表单以及默认配置。"""
+        return build_form()
 
     def get_page(self) -> List[Dict[str, Any]]:
         """返回插件详情页，展示模型状态、缓存统计、最近错误和识别记录。"""
@@ -567,7 +347,7 @@ class AgentRecognizeHelper(_PluginBase):
         content.append(
             {
                 "component": "VRow",
-                "props": {"class": "mb-2"},
+                "props": {"class": "mb-2 ga-2"},
                 "content": [
                     self._build_stat_card(
                         "总 Token",
@@ -619,7 +399,7 @@ class AgentRecognizeHelper(_PluginBase):
             {
                 "component": "VRow",
                 "props": {
-                    "class": "mt-4 mb-1 align-center justify-space-between",
+                    "class": "mt-4 mb-1 align-center justify-space-between ga-2 flex-wrap",
                 },
                 "content": [
                     {
@@ -643,6 +423,7 @@ class AgentRecognizeHelper(_PluginBase):
                                     "color": "error",
                                     "variant": "tonal",
                                     "size": "small",
+                                    "class": "flex-shrink-0",
                                     "prepend-icon": "mdi-delete-sweep-outline",
                                 },
                                 "text": "清理识别记录",
@@ -746,7 +527,12 @@ class AgentRecognizeHelper(_PluginBase):
             content.append(
                 {
                     "component": "VTable",
-                    "props": {"density": "compact", "hover": True},
+                    "props": {
+                        "density": "compact",
+                        "hover": True,
+                        "class": "w-100",
+                        "style": "table-layout: fixed; min-width: 760px;",
+                    },
                     "content": [
                         {
                             "component": "thead",
@@ -778,7 +564,13 @@ class AgentRecognizeHelper(_PluginBase):
                     "text": "暂无识别记录。成功回填后这里最多保留最近 30 条结果。",
                 }
             )
-        return [{"component": "div", "props": {"class": "pa-4"}, "content": content}]
+        return [
+            {
+                "component": "div",
+                "props": {"class": "pa-4", "style": "min-width: 0;"},
+                "content": content,
+            }
+        ]
 
     def stop_service(self) -> None:
         """禁用名称识别事件处理器并标记插件停止，保留已持久化的历史。"""
@@ -916,13 +708,12 @@ class AgentRecognizeHelper(_PluginBase):
     @staticmethod
     def _to_float(value: Any, default: float) -> float:
         """把配置值转换为有限浮点数，空值或无效值返回默认值。"""
-        if value is None or value == "":
-            return default
-        try:
-            number = float(value)
-        except (TypeError, ValueError):
-            return default
-        return number if math.isfinite(number) else default
+        return to_float(value, default)
+
+    @staticmethod
+    def _to_bool(value: Any, default: bool = False) -> bool:
+        """把布尔配置安全转换，避免 ``bool('false')`` 被当成真值。"""
+        return to_bool(value, default)
 
     @staticmethod
     def _truncate(text: str, limit: int) -> str:
@@ -939,11 +730,15 @@ class AgentRecognizeHelper(_PluginBase):
         """构建详情页单个 Token/调用统计卡片。"""
         return {
             "component": "VCol",
-            "props": {"cols": 12, "sm": 6, "md": 3},
+            "props": {"cols": 12, "sm": 6, "md": 3, "class": "d-flex"},
             "content": [
                 {
                     "component": "VCard",
-                    "props": {"variant": "tonal"},
+                    "props": {
+                        "variant": "tonal",
+                        "class": "w-100 h-100",
+                        "style": "min-width: 0;",
+                    },
                     "content": [
                         {
                             "component": "VCardText",
@@ -966,7 +761,8 @@ class AgentRecognizeHelper(_PluginBase):
                                         {
                                             "component": "div",
                                             "props": {
-                                                "class": "text-h6 text-truncate",
+                                                "class": "text-h6",
+                                                "style": "overflow-wrap: anywhere; line-height: 1.25;",
                                                 "title": value,
                                             },
                                             "text": value,
@@ -974,7 +770,8 @@ class AgentRecognizeHelper(_PluginBase):
                                         {
                                             "component": "div",
                                             "props": {
-                                                "class": "text-caption text-medium-emphasis text-truncate",
+                                                "class": "text-caption text-medium-emphasis",
+                                                "style": "overflow-wrap: anywhere; line-height: 1.35;",
                                                 "title": subtitle or "-",
                                             },
                                             "text": subtitle or "-",

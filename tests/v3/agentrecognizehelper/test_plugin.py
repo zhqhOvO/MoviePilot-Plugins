@@ -414,6 +414,22 @@ class AgentRecognizeHelperPluginTests(unittest.TestCase):
             any("deepseek / deepseek-chat" in message for _l, message in self.fake_logger.messages)
         )
 
+    def test_init_without_config_reads_saved_config_when_host_supports_it(self) -> None:
+        """旧版/重载路径传入 None 时读取宿主已保存配置，并安全解析字符串布尔值。"""
+        self.plugin.get_config = lambda: {
+            "enabled": "true",
+            "only_organize": "false",
+            "timeout": "45",
+            "confidence_threshold": "0.75",
+            "notify": "false",
+        }
+        self.plugin.init_plugin(None)
+        self.assertTrue(self.plugin.get_state())
+        self.assertFalse(self.plugin._only_organize)
+        self.assertEqual(self.plugin._timeout, 45.0)
+        self.assertEqual(self.plugin._confidence_threshold, 0.75)
+        self.assertFalse(self.plugin._notify)
+
     def test_low_confidence_result_is_not_written_or_cached(self) -> None:
         """低于阈值的模型结果被放弃，事件保持原样，下一次仍可重新调用模型。"""
         self.next_result = self.make_result(confidence=0.4)

@@ -4,7 +4,7 @@
 
 - 插件 ID：`AgentRecognizeHelper`
 - 插件名称：智能体辅助识别
-- 插件版本：`1.2.2`
+- 插件版本：`1.3.0`
 - 运行环境：MoviePilot v3（包索引声明 `>=3.0.0`）
 - UI 模式：Vuetify JSON，无需前端构建
 - 额外依赖：无。直接复用 MoviePilot 已安装的 `LLMHelper`、LangChain 消息组件、内置 TMDB 模块与系统模型配置
@@ -26,15 +26,25 @@ moviepilot-plugins-local/
 ├── plugins.v3/
 │   └── agentrecognizehelper/
 │       ├── __init__.py          # V3 插件入口：配置、事件处理、历史清理、缓存、Token 统计、通知、详情页
+│       ├── config.py            # 配置规范化、布尔值兼容、默认值和分组 Vuetify 表单
 │       ├── recognizer.py        # 内置 LLM 调用、提示词、JSON 提取、字段校验与 Token 用量提取
 │       └── tmdb_matcher.py      # 用宿主 MoviePilot TMDB 校验候选、选中文/英文官方名与解析 TMDB ID
 └── tests/
     └── v3/
         └── agentrecognizehelper/
+            ├── test_config.py     # 配置布尔值、范围规范化和分组表单
             ├── test_recognizer.py # 响应解析、归一化、异步调用、超时、连接回收与 Token 提取
             ├── test_tmdb_matcher.py # 中文优先、英文回退、类型/年份校验、候选回退与错误隔离
             └── test_plugin.py     # 生命周期、整理范围、TMDB 回填、置信度、缓存、历史、Token、通知与页面
 ```
+
+## 1.3.0 更新说明
+
+- 配置解析集中到 `config.py`：兼容布尔值、数字和常见字符串，避免 `"false"` 被误判为开启。
+- `init_plugin(None)` 会在宿主支持时读取已保存配置；旧版宿主或读取失败时安全回退默认值。
+- 配置页改为“运行范围 / 识别策略 / 通知设置 / 智能体提示词”分组卡片，窄屏自动单列，减少长提示和控件挤压。
+- 详情页统计卡片统一高度，长模型名与表格内容允许合理换行，识别记录表在窄屏保持横向可读。
+- 保留原有 `NameRecognize` 事件、TMDB 二次校验、24 小时成功缓存、历史记录、Token 统计、通知和清理历史 API 合同。
 
 ## 使用前提
 
