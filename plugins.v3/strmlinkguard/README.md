@@ -1,16 +1,28 @@
 # StrmLinkGuard
 
+## v0.3.0：MoviePilot 原生目录选择
+
+配置页会从 MoviePilot 插件 SDK 读取 115 存储实例，并分别打开本地目录与指定 115 实例的目录选择器，不再要求手工编辑映射 JSON。每组映射保留名称、本地路径和远端路径；原有 mappings_json 会自动加载到新界面。
+
+目录选择调用 hostSdk.catalogs.storages({instances: true}) 与 hostSdk.files.select({instances: true, storage, initial, kind: "directory", multiple: false})。本地选择指定 storage=local；115 选择使用宿主返回的精确存储实例 ID。选择结果还会核对 storage、type 和 path；取消选择或身份不匹配时不改映射。
+
+目录选择合同按 MoviePilot-Frontend v3.3.6 的插件 SDK v1 源码核验。联邦入口为插件目录 dist/assets/remoteEntry.js。旧前端缺少插件 SDK 时，路径字段仍可手工填写，但不能使用原生目录弹窗。
+
 StrmLinkGuard 用于核对本地 STRM 媒体目录与 MoviePilot 已配置的 115 存储实例。当远端映射目录已被完整列举，并且本地 STRM 的对应媒体文件在远端明确不存在时，插件才会把该 STRM 列入候选；默认只演练不删除。
 
 ## 交付内容
 
 ```text
-StrmLinkGuard/
+MoviePilot-Plugins/
 ├─ package.v3.json
-├─ plugins.v3/
-│  └─ strmlinkguard/
-│     ├─ __init__.py       # MoviePilot v3 插件适配层
-│     └─ core.py           # 与宿主无关的扫描、配对、fail-closed 和清理核心
+├─ plugins.v3/strmlinkguard/
+│  ├─ __init__.py                 # MoviePilot 插件适配层
+│  ├─ core.py                     # 扫描、配对、fail-closed 与安全清理核心
+│  ├─ dist/assets/remoteEntry.js  # MoviePilot 加载的 Vue 联邦入口
+│  └─ ui/                         # Vue 配置页、任务页及其构建源码
+│     ├─ package.json
+│     ├─ pnpm-lock.yaml
+│     └─ src/components/Config.vue、Page.vue
 ├─ tests/
 │  ├─ conftest.py
 │  ├─ requirements.txt
@@ -21,10 +33,12 @@ StrmLinkGuard/
 
 ## 安装
 
+配置页和任务详情使用 Vue 联邦组件。源码位于 plugins.v3/strmlinkguard/ui，MoviePilot 加载的构建产物位于 plugins.v3/strmlinkguard/dist/assets。目录选择使用 MoviePilot 插件 SDK v1 的 files.select 和 catalogs.storages；后端仍通过 StorageChain 访问网盘。
+
 1. 保持 `plugins.v3/strmlinkguard` 的目录结构，把它复制到 MoviePilot 使用的插件目录/插件仓库的 `plugins.v3` 下；`package.v3.json` 放在该插件包根目录。
 2. 在 MoviePilot 中重新扫描、安装或重载插件。
-3. 先在 MoviePilot 的存储设置中配置 115 Cookie，确认 115 存储实例能正常浏览目录。
-4. 启用 StrmLinkGuard，选择对应的 115 存储实例。插件不会读取或保存 Cookie，而是通过 `StorageChain` 调用宿主存储能力。
+3. 先在 MoviePilot 的存储设置中按当前版本要求完成 115 存储授权，并确认该实例能正常浏览目录。
+4. 启用 StrmLinkGuard，选择对应的 115 存储实例。插件不会读取或保存 Cookie/授权令牌，而是通过 `StorageChain` 调用宿主存储能力。
 
 ## 默认配置
 
@@ -92,6 +106,8 @@ StrmLinkGuard/
 
 ## 测试
 
+前端目录映射、精确存储身份、单目录选择参数、取消与结果校验测试，以及联邦构建，在 ui 目录执行 pnpm test 和 pnpm build；构建应生成 dist/assets/remoteEntry.js。源码依赖用 pnpm install --frozen-lockfile 安装。
+
 核心测试文件覆盖：远端存在不删、远端缺失删除 STRM 与 mediainfo、远端异常 fail-closed、路径越界、跨平台大小写/Unicode、多映射、演练模式、重复执行幂等、部分剧集缺失按集处理。
 
 在有 pytest 的 MoviePilot/开发环境中运行：
@@ -100,4 +116,4 @@ StrmLinkGuard/
 python -m pytest -q tests/v3/strmlinkguard
 ```
 
-当前交付环境没有安装 pytest 和完整 MoviePilot 运行时，因此本次只做了 Python AST 解析、核心模块编译以及核心逻辑 smoke 验证；没有声称在真实 115 账号或 MoviePilot 进程中完成集成测试。
+本次使用隔离 Python 环境执行核心测试，结果为 11 passed；前端 5 项 SDK 参数/映射测试通过，联邦资源构建通过。未在真实 MoviePilot 进程或真实 115 账号中做端到端操作，因此不把构建和 mock 测试表述为真实账号集成验证。

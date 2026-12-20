@@ -142,7 +142,7 @@ class StrmLinkGuard(_PluginBase):
     plugin_name = "StrmLinkGuard"
     plugin_desc = "安全扫描本地 STRM 与 MoviePilot 存储中的媒体文件，确认远端缺失后按规则清理。"
     plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Frontend/refs/heads/v2/src/assets/images/misc/u115.png"
-    plugin_version = "0.2.0"
+    plugin_version = "0.3.0"
     plugin_author = "OpenAI"
     author_url = "https://github.com/jxxghp/MoviePilot"
     plugin_config_prefix = "strmlinkguard_"
@@ -150,6 +150,11 @@ class StrmLinkGuard(_PluginBase):
     auth_level = 1
     # MoviePilot 多存储实例兼容合同要求显式声明。
     supports_storage_instances = True
+
+    @staticmethod
+    def get_render_mode() -> tuple[str, Optional[str]]:
+        """使用 Vue 联邦界面，以调用 MoviePilot 文件选择器。"""
+        return "vue", "dist/assets"
 
     def __init__(self) -> None:
         super().__init__()
@@ -233,7 +238,7 @@ class StrmLinkGuard(_PluginBase):
             logger.warning(f"StrmLinkGuard 获取 MoviePilot 存储实例失败：{exc}")
         return options
 
-    def get_form(self) -> tuple[list[dict], dict[str, Any]]:
+    def _legacy_get_form(self) -> tuple[list[dict], dict[str, Any]]:
         return [
             {
                 "component": "VForm",
@@ -245,7 +250,7 @@ class StrmLinkGuard(_PluginBase):
                             "model": "storage_id",
                             "label": "MoviePilot 115 存储实例",
                             "items": self._storage_options(),
-                            "hint": "选择已在 MoviePilot 中配置 Cookie 的 115 实例；本插件不读取、不保存 Cookie。",
+                            "hint": "选择已在 MoviePilot 中配置并授权的 115 实例；本插件不读取、不保存授权信息。",
                             "persistentHint": True,
                         },
                     },
@@ -281,7 +286,7 @@ class StrmLinkGuard(_PluginBase):
             }
         ], dict(DEFAULT_CONFIG)
 
-    def get_page(self) -> Optional[list[dict]]:
+    def _legacy_get_page(self) -> Optional[list[dict]]:
         with self._state_lock:
             state = json.loads(json.dumps(self._job_state, ensure_ascii=False, default=str))
         return [
@@ -289,6 +294,14 @@ class StrmLinkGuard(_PluginBase):
             {"component": "VAlert", "props": {"type": "info", "variant": "tonal", "text": "手动入口（宿主插件 API 前缀下）：POST /preview（扫描预览）、POST /clean（按配置执行）、GET /status（进度）、POST /stop（停止）。"}},
             {"component": "VAlert", "props": {"type": "warning", "variant": "tonal", "text": "安全策略：远端鉴权失败、超时、限流、遍历不完整、路径不安全或匹配歧义时全部保留，不作删除判断。"}},
         ]
+
+    def get_form(self) -> tuple[Optional[list[dict]], dict[str, Any]]:
+        """Vue 模式不返回 Vuetify 表单，仅提供组件初始配置。"""
+        return None, dict(DEFAULT_CONFIG)
+
+    def get_page(self) -> Optional[list[dict]]:
+        """Vue 模式的详情内容由配套 Page 联邦组件呈现。"""
+        return None
 
     def get_api(self) -> list[dict[str, Any]]:
         return [

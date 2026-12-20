@@ -1,0 +1,16 @@
+{
+  "name": "strmlinkguard-ui",
+  "private": true,
+  "version": "0.3.0",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "test": "node --test src/utils.test.js"
+  },
+  "devDependencies": {
+    "@module-federation/vite": "1.23.10",
+    "@vitejs/plugin-vue": "5.0.4",
+    "vite": "5.4.21",
+    "vue": "3.5.44"
+  }
+}
