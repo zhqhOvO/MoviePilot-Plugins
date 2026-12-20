@@ -230,7 +230,7 @@ onMounted(loadStorages)
         <div class="safety-option"><v-switch v-model="config.allow_delete" color="error" label="允许真实删除" hide-details inset /><span>还必须关闭演练模式；请先检查扫描预览结果。</span></div>
         <div class="safety-option"><v-switch v-model="config.quarantine_enabled" color="primary" label="使用隔离目录" hide-details inset /><span>开启后移动文件而非直接物理删除。</span></div>
         <div class="safety-option"><v-switch v-model="config.cleanup_empty_dirs" color="primary" label="删除后清理空文件夹" hide-details inset /><span>只逐级删除本次处理后变空的目录；目录内还有任何文件或子目录就保留，映射根目录不会删除。</span></div>
-        <div class="safety-option"><v-switch v-model="config.remote_dedupe_enabled" color="primary" label="处理远端重复媒体" hide-details inset /><span>同一相对目录和逻辑文件名出现多个媒体时，按 MoviePilot 返回的修改时间只保留最新文件；时间缺失或相同则全部保留。</span></div>
+        <div class="safety-option"><v-switch v-model="config.remote_dedupe_enabled" color="primary" label="处理远端重复媒体" hide-details inset /><span>同一相对目录和逻辑文件名出现多个媒体时，按 MoviePilot 返回的修改时间只保留最新文件；缺少修改时间则保留；修改时间相同时按 fileid 稳定保留一个并将其余列入候选。</span></div>
         <div class="safety-option"><v-switch v-model="config.remote_allow_delete" color="error" label="允许删除远端旧文件" hide-details inset /><span>仅删除已确认较旧的重复媒体；还必须关闭演练模式、开启真实删除，并且二次身份校验通过。</span></div>
         <v-text-field v-model="config.quarantine_dir" class="quarantine-input" label="隔离目录" placeholder="隔离模式下填写安全目录" :disabled="!config.quarantine_enabled" variant="outlined" density="comfortable" hide-details />
       </div>

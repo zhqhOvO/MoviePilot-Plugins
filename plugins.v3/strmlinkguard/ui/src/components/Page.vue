@@ -138,7 +138,7 @@ onUnmounted(() => { disposed = true; if (timer) window.clearTimeout(timer) })
       <div v-else class="empty"><v-icon>mdi-clipboard-text-search-outline</v-icon><span>还没有扫描记录，点击“扫描预览”开始检查。</span></div>
       <div v-if="state.scan?.details_truncated || state.apply?.details_truncated" class="truncated">详情较多，以上仅显示部分记录；汇总数字为完整统计。</div>
     </section>
-    <v-alert type="warning" variant="tonal" density="compact" prepend-icon="mdi-shield-lock-outline">远端鉴权失败、超时、限流、目录遍历不完整、路径不安全、修改时间缺失/相同或配对歧义时一律按未知处理并保留文件；远端旧重复媒体删除还需单独开启开关。</v-alert>
+    <v-alert type="warning" variant="tonal" density="compact" prepend-icon="mdi-shield-lock-outline">远端鉴权失败、超时、限流、目录遍历不完整、路径不安全、修改时间缺失或配对歧义时按未知处理并保留文件；修改时间相同则按 fileid 稳定保留一个；远端旧重复媒体删除还需单独开启开关。</v-alert>
   </div>
 </template>
 

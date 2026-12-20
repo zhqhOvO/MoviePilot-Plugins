@@ -400,6 +400,31 @@ def test_remote_dedupe_keeps_newest_and_deletes_only_older_on_explicit_apply(tmp
     assert remote.deleted_ids == ["101"]
 
 
+def test_remote_dedupe_equal_modify_time_keeps_one_deterministically(tmp_path: Path):
+    root = tmp_path / "strm"
+    root.mkdir()
+    (root / "Movie.strm").write_text("x", encoding="utf-8")
+    file_202 = remote_file("115", "/媒体库/Movie.mkv", fileid="202", modify_time=100)
+    file_101 = remote_file("115", "/媒体库/Movie.mkv", fileid="101", modify_time=100)
+    remote = MockRemote({"/媒体库": [file_202, file_101]})
+
+    report = scanner(remote, remote_dedupe_enabled=True).scan(
+        [{"name": "x", "local": str(root), "remote": "/媒体库"}], "115"
+    )
+
+    assert report.valid == 1
+    assert report.remote_duplicate_candidates == 1
+    assert len(report.remote_groups) == 1
+    assert report.remote_groups[0].retained.fileid == "101"
+    assert report.remote_groups[0].item.fileid == "202"
+    assert "修改时间有相同候选" in report.remote_groups[0].reason
+
+    result = apply_remote_duplicates(report.remote_groups, remote, dry_run=False, allow_delete=True)
+    assert result.deleted_files == 1
+    assert remote.deleted_ids == ["202"]
+    assert "101" not in remote.deleted_ids
+
+
 def test_remote_dedupe_keeps_different_media_extensions_as_ambiguous(tmp_path: Path):
     root = tmp_path / "strm"
     root.mkdir()
@@ -420,15 +445,11 @@ def test_remote_dedupe_keeps_different_media_extensions_as_ambiguous(tmp_path: P
     assert "不同完整文件名" in report.details[0]["reason"]
 
 
-def test_remote_dedupe_ambiguous_timestamps_or_missing_identity_keep_everything(tmp_path: Path):
+def test_remote_dedupe_missing_timestamps_or_identity_keep_everything(tmp_path: Path):
     root = tmp_path / "strm"
     root.mkdir()
     (root / "Movie.strm").write_text("x", encoding="utf-8")
     cases = [
-        [
-            remote_file("115", "/媒体库/Movie.mkv", fileid="1", modify_time=100),
-            remote_file("115", "/媒体库/Movie.mkv", fileid="2", modify_time=100),
-        ],
         [
             remote_file("115", "/媒体库/Movie.mkv", fileid="1", modify_time=None),
             remote_file("115", "/媒体库/Movie.mkv", fileid="2", modify_time=200),

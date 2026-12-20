@@ -447,12 +447,13 @@ class GuardScanner:
         timestamps = [(item, cls._modified_time_ns(item)) for item in unique]
         if any(timestamp is None for _, timestamp in timestamps):
             return None, [], "远端重复候选缺少可比较的修改时间，无法判断哪个文件较新"
-        ordered = sorted(timestamps, key=lambda pair: pair[1], reverse=True)
-        newest, newest_time = ordered[0]
-        second_time = ordered[1][1]
-        if newest_time == second_time:
-            return None, [], "远端重复候选的修改时间相同，无法唯一确定最新文件"
-        return newest, [item for item, _ in ordered[1:]], ""
+        # 修改时间相同时按 fileid 做稳定决胜：任意保留一个即可，但稳定选择
+        # 可避免每次扫描轮换保留对象，便于重复执行和删除前复核。
+        ordered = sorted(timestamps, key=lambda pair: (-int(pair[1]), str(pair[0].fileid)))
+        newest = ordered[0][0]
+        time_values = [int(timestamp) for _, timestamp in timestamps]
+        selection_note = "修改时间有相同候选，已按 fileid 稳定选择保留项" if len(set(time_values)) != len(time_values) else ""
+        return newest, [item for item, _ in ordered[1:]], selection_note
 
     def _remote_index(self, storage: str, remote_root: str) -> dict[tuple[str, str], list[RemoteItem]]:
         try:
@@ -610,6 +611,8 @@ class GuardScanner:
                     report.valid += 1
                     report.remote_duplicate_groups += 1
                     dedupe_reason = f"远端同相对目录下存在 {len(remote_matches)} 个同名媒体，按修改时间保留最新文件：{retained.path}"
+                    if reason:
+                        dedupe_reason += f"；{reason}"
                     report.details.append({
                         "path": str(path),
                         "status": "remote_duplicate",
