@@ -230,6 +230,8 @@ onMounted(loadStorages)
         <div class="safety-option"><v-switch v-model="config.allow_delete" color="error" label="允许真实删除" hide-details inset /><span>还必须关闭演练模式；请先检查扫描预览结果。</span></div>
         <div class="safety-option"><v-switch v-model="config.quarantine_enabled" color="primary" label="使用隔离目录" hide-details inset /><span>开启后移动文件而非直接物理删除。</span></div>
         <div class="safety-option"><v-switch v-model="config.cleanup_empty_dirs" color="primary" label="删除后清理空文件夹" hide-details inset /><span>只逐级删除本次处理后变空的目录；目录内还有任何文件或子目录就保留，映射根目录不会删除。</span></div>
+        <div class="safety-option"><v-switch v-model="config.remote_dedupe_enabled" color="primary" label="处理远端重复媒体" hide-details inset /><span>同一相对目录和逻辑文件名出现多个媒体时，按 MoviePilot 返回的修改时间只保留最新文件；时间缺失或相同则全部保留。</span></div>
+        <div class="safety-option"><v-switch v-model="config.remote_allow_delete" color="error" label="允许删除远端旧文件" hide-details inset /><span>仅删除已确认较旧的重复媒体；还必须关闭演练模式、开启真实删除，并且二次身份校验通过。</span></div>
         <v-text-field v-model="config.quarantine_dir" class="quarantine-input" label="隔离目录" placeholder="隔离模式下填写安全目录" :disabled="!config.quarantine_enabled" variant="outlined" density="comfortable" hide-details />
       </div>
     </section>
@@ -241,6 +243,9 @@ onMounted(loadStorages)
         <v-text-field v-model="config.schedule_cron" label="Cron 规则" hint="5 段表达式；默认 0 3 * * *（每天 03:00）" persistent-hint variant="outlined" density="comfortable" />
       </div>
       <v-switch v-model="config.notify" class="notify-switch" color="primary" label="任务完成后发送 MoviePilot 通知" hide-details inset />
+      <v-textarea v-model="config.notification_template" class="notification-template" label="通知模板（Jinja2）" hint="支持 {{ 变量 }} 和 {% if 条件 %}...{% endif %}；留空使用默认模板。可用变量见下方说明。" persistent-hint rows="10" auto-grow variant="outlined" density="comfortable" />
+      <div class="template-help">常用变量：<code>source_label</code>、<code>mode_label</code>、<code>scanned</code>、<code>valid</code>、<code>missing</code>、<code>skipped_total</code>、<code>candidate_files</code>、<code>deleted_strm</code>、<code>deleted_files</code>、<code>deleted_dirs</code>、<code>remote_duplicate_candidates</code>、<code>remote_deleted_files</code>。</div>
+      <div class="template-help">此模板仅用于 STRM 链接守卫的清理结果通知；站点/种子通知变量（如 <code>site_name</code>、<code>torrent_title</code>、<code>artist</code>）不由本插件提供。若模板渲染结果为空或语法错误，将自动使用内置清理报告。</div>
     </section>
 
     <footer class="config-actions">
@@ -288,6 +293,9 @@ onMounted(loadStorages)
 .quarantine-input { grid-column: 1 / -1; }
 .schedule-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 1fr); gap: 18px; align-items: center; }
 .notify-switch { margin-top: 12px; }
+.notification-template { margin-top: 10px; }
+.template-help { color: rgba(var(--v-theme-on-surface), .62); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.template-help code { padding: 1px 4px; border-radius: 4px; background: rgba(var(--v-theme-on-surface), .08); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; }
 .config-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 0 2px 3px; }
 @media (max-width: 760px) {
   .config-header { flex-direction: column; }

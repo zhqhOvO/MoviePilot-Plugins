@@ -16,8 +16,8 @@ from app.sdk.logging import logger
 from app.sdk.plugin import _PluginBase
 from app.sdk.services import StorageHelper
 
-from .core import ApplyReport, GuardError, GuardScanner, RemoteItem, ScanCancelled, apply_groups
-from .notifications import format_notification
+from .core import ApplyReport, GuardError, GuardScanner, RemoteItem, ScanCancelled, apply_groups, apply_remote_duplicates
+from .notifications import DEFAULT_NOTIFICATION_TEMPLATE, format_notification
 
 
 DEFAULT_MAPPINGS = [{"name": "主媒体库", "local": "/strm", "remote": "/媒体库"}]
@@ -36,6 +36,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "quarantine_enabled": False,
     "quarantine_dir": "",
     "cleanup_empty_dirs": True,
+    "remote_dedupe_enabled": False,
+    "remote_allow_delete": False,
+    "notification_template": DEFAULT_NOTIFICATION_TEMPLATE,
     "notify": False,
 }
 
@@ -85,6 +88,22 @@ class _MoviePilotRemoteStorage:
         item_type = str(getattr(item, "type", "") or "").casefold()
         if item_type not in {"file", "dir", "directory", "folder"}:
             raise GuardError(f"StorageChain 返回了无法识别的 FileItem.type：{item_type!r}")
+        modify_time = getattr(item, "modify_time", None)
+        modify_time_ns = getattr(item, "modify_time_ns", None)
+        size = getattr(item, "size", None)
+        parent_fileid = str(getattr(item, "parent_fileid", "") or "") or None
+        try:
+            size = int(size) if size is not None else None
+        except (TypeError, ValueError, OverflowError):
+            size = None
+        try:
+            modify_time = float(modify_time) if modify_time is not None else None
+        except (TypeError, ValueError, OverflowError):
+            modify_time = None
+        try:
+            modify_time_ns = int(modify_time_ns) if modify_time_ns is not None else None
+        except (TypeError, ValueError, OverflowError):
+            modify_time_ns = None
         return RemoteItem(
             storage=str(getattr(item, "storage", "") or ""),
             path=path,
@@ -92,6 +111,10 @@ class _MoviePilotRemoteStorage:
             name=str(getattr(item, "name", "") or Path(path).name),
             fileid=str(getattr(item, "fileid", "") or "") or None,
             native=item,
+            size=size,
+            modify_time=modify_time,
+            modify_time_ns=modify_time_ns,
+            parent_fileid=parent_fileid,
         )
 
     def get_item_strict(self, storage: str, path: str) -> Optional[RemoteItem]:
@@ -137,14 +160,76 @@ class _MoviePilotRemoteStorage:
             result.append(converted)
         return result
 
+    def delete_file(self, item: RemoteItem) -> Optional[bool]:
+        """按 fileid 二次核验后调用 MoviePilot 的单文件删除入口。"""
+        if item.type.casefold() not in {"file", "fileitem"}:
+            raise GuardError(f"远端候选不是文件，拒绝删除：{item.path}")
+        if not item.fileid:
+            raise GuardError(f"远端候选没有 fileid，拒绝删除：{item.path}")
+
+        parent_path = Path(item.path).parent
+        parent_native = FileItem(
+            storage=item.storage,
+            path=parent_path.as_posix() or "/",
+            type="dir",
+            name=parent_path.name or "/",
+            fileid=item.parent_fileid,
+        )
+        children = self._call_with_retry(
+            "删除前重新列举父目录",
+            lambda: self._chain.list_files(parent_native, recursion=False),
+            none_is_unknown=True,
+        )
+        if children is None:
+            raise GuardError(f"删除前无法确认父目录内容：{parent_path}")
+        current = [
+            self._convert(child)
+            for child in children
+            if str(getattr(child, "fileid", "") or "") == str(item.fileid)
+        ]
+        current = [child for child in current if child is not None]
+        if not current:
+            # 该 fileid 已不在父目录中；即使同名路径现在指向另一个 fileid，也不对替代文件操作。
+            return None
+        if len(current) != 1:
+            raise GuardError(f"远端 fileid 出现多个条目，拒绝删除：{item.path}")
+        refreshed = current[0]
+        if refreshed.type.casefold() not in {"file", "fileitem"} or refreshed.path != item.path:
+            raise GuardError(f"远端文件类型或路径已变化，拒绝删除：{item.path}")
+        if item.size is not None and refreshed.size != item.size:
+            raise GuardError(f"远端文件大小已变化，拒绝删除：{item.path}")
+        if item.modify_time_ns is not None and refreshed.modify_time_ns != item.modify_time_ns:
+            raise GuardError(f"远端文件修改时间已变化，拒绝删除：{item.path}")
+        if item.modify_time is not None and refreshed.modify_time != item.modify_time:
+            raise GuardError(f"远端文件修改时间已变化，拒绝删除：{item.path}")
+        if refreshed.native is None:
+            raise GuardError(f"无法取得远端文件原始条目，拒绝删除：{item.path}")
+        result = self._call_with_retry(
+            "删除远端重复文件",
+            lambda: self._chain.delete_file(refreshed.native),
+        )
+        if result is True:
+            return True
+        # 删除返回 False/None 时仅在重新列举确认原 fileid 已消失后按幂等完成处理。
+        remaining = self._call_with_retry(
+            "删除后核验远端目录",
+            lambda: self._chain.list_files(parent_native, recursion=False),
+            none_is_unknown=True,
+        )
+        if remaining is None:
+            raise GuardError(f"删除结果未知，且无法重新核验远端目录：{parent_path}")
+        if any(str(getattr(child, "fileid", "") or "") == str(item.fileid) for child in remaining):
+            raise GuardError(f"StorageChain 未确认删除成功：{item.path}")
+        return None
+
 
 class StrmLinkGuard(_PluginBase):
     """本地 STRM 与 MoviePilot 115 媒体库的一致性守卫。"""
 
-    plugin_name = "StrmLinkGuard"
+    plugin_name = "STRM 链接守卫"
     plugin_desc = "安全扫描本地 STRM 与 MoviePilot 存储中的媒体文件，确认远端缺失后按规则清理。"
     plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Frontend/refs/heads/v2/src/assets/images/misc/u115.png"
-    plugin_version = "0.4.1"
+    plugin_version = "0.5.0"
     plugin_author = "OpenAI"
     author_url = "https://github.com/jxxghp/MoviePilot"
     plugin_config_prefix = "strmlinkguard_"
@@ -281,10 +366,13 @@ class StrmLinkGuard(_PluginBase):
                     {"component": "VSwitch", "props": {"model": "allow_delete", "label": "允许真实删除（还需关闭演练模式）"}},
                     {"component": "VSwitch", "props": {"model": "quarantine_enabled", "label": "使用隔离目录替代物理删除"}},
                     {"component": "VSwitch", "props": {"model": "cleanup_empty_dirs", "label": "删除文件后清理因此变空的目录"}},
+                    {"component": "VSwitch", "props": {"model": "remote_dedupe_enabled", "label": "按修改时间处理远端重复媒体（默认关闭）"}},
+                    {"component": "VSwitch", "props": {"model": "remote_allow_delete", "label": "允许删除远端较旧重复媒体（需同时关闭演练并开启真实删除）"}},
                     {"component": "VTextField", "props": {"model": "quarantine_dir", "label": "隔离目录（隔离模式必填）", "placeholder": "/strm-quarantine"}},
                     {"component": "VSwitch", "props": {"model": "schedule_enabled", "label": "启用定时任务"}},
                     {"component": "VTextField", "props": {"model": "schedule_cron", "label": "定时规则（5 段 cron，默认每天 03:00）", "hint": "例如 0 3 * * *。演练模式下定时任务不会删除。", "persistentHint": True}},
                     {"component": "VSwitch", "props": {"model": "notify", "label": "任务完成后发送 MoviePilot 通知"}},
+                    {"component": "VTextarea", "props": {"model": "notification_template", "label": "通知模板（Jinja2）", "rows": 12, "hint": "支持 {{ 变量 }} 与 {% if 条件 %}...{% endif %}；留空使用默认模板。", "persistentHint": True}},
                 ],
             }
         ], dict(DEFAULT_CONFIG)
@@ -414,11 +502,13 @@ class StrmLinkGuard(_PluginBase):
             extensions = self._split_csv(self._config.get("media_extensions"))
             sidecar_suffixes = self._split_csv(self._config.get("sidecar_suffixes"))
             excludes = [line.strip() for line in str(self._config.get("exclude_rules") or "").splitlines() if line.strip()]
+            remote_storage = _MoviePilotRemoteStorage(stop_event=stop_event)
             scanner = GuardScanner(
-                _MoviePilotRemoteStorage(stop_event=stop_event),
+                remote_storage,
                 media_extensions=extensions,
                 sidecar_suffixes=sidecar_suffixes,
                 exclude_patterns=excludes,
+                remote_dedupe_enabled=self._as_bool(self._config.get("remote_dedupe_enabled", False)),
                 stop_event=stop_event,
                 progress=lambda phase, done, total: self._set_progress(run_id, phase, done, total),
             )
@@ -428,16 +518,32 @@ class StrmLinkGuard(_PluginBase):
             if stop_event.is_set():
                 raise ScanCancelled("任务已停止；未开始清理")
 
+            effective_dry_run = mode == "preview" or self._as_bool(self._config.get("dry_run", True), True)
+            allow_delete = self._as_bool(self._config.get("allow_delete", False))
             apply_report = apply_groups(
                 report.groups,
-                dry_run=mode == "preview" or self._as_bool(self._config.get("dry_run", True), True),
-                allow_delete=self._as_bool(self._config.get("allow_delete", False)),
+                dry_run=effective_dry_run,
+                allow_delete=allow_delete,
                 quarantine_enabled=self._as_bool(self._config.get("quarantine_enabled", False)),
                 quarantine_root=str(self._config.get("quarantine_dir") or "").strip() or None,
                 cleanup_empty_dirs=self._as_bool(self._config.get("cleanup_empty_dirs", True), True),
                 stop_event=stop_event,
             )
+            remote_apply = apply_remote_duplicates(
+                report.remote_groups,
+                remote_storage,
+                dry_run=effective_dry_run,
+                allow_delete=allow_delete and self._as_bool(self._config.get("remote_allow_delete", False)),
+                stop_event=stop_event,
+            )
+            apply_report.remote_deleted_files = remote_apply.deleted_files
+            apply_report.remote_already_missing = remote_apply.already_missing
+            apply_report.remote_skipped = remote_apply.skipped
+            apply_report.remote_dry_run = remote_apply.dry_run
+            apply_report.remote_candidate_files = len(report.remote_groups)
+            apply_report.details.extend(remote_apply.details)
             apply_dict = apply_report.as_dict()
+            apply_dict["remote"] = remote_apply.as_dict()
             self._log_apply(apply_report)
             self._notify_if_enabled(source, scan_dict, apply_dict)
             with self._state_lock:
@@ -470,7 +576,12 @@ class StrmLinkGuard(_PluginBase):
         if not self._as_bool(self._config.get("notify", False)):
             return
         try:
-            text = format_notification(source, scan, apply)
+            text = format_notification(
+                source,
+                scan,
+                apply,
+                str(self._config.get("notification_template") or ""),
+            )
             self.post_message(mtype=MessageType.Plugin, title="StrmLinkGuard 扫描结果", text=text)
         except Exception as exc:
             logger.warning(f"StrmLinkGuard 发送通知失败：{exc}")
@@ -478,18 +589,20 @@ class StrmLinkGuard(_PluginBase):
     @staticmethod
     def _log_scan(report: Any, source: str) -> None:
         logger.info(
-            "StrmLinkGuard 扫描汇总 source=%s scanned=%d valid=%d missing=%d skipped=%d excluded=%d unknown_mappings=%d",
+            "StrmLinkGuard 扫描汇总 source=%s scanned=%d valid=%d missing=%d skipped=%d excluded=%d unknown_mappings=%d remote_duplicate_groups=%d remote_duplicate_candidates=%d",
             source, report.scanned, report.valid, report.missing, report.skipped, report.excluded, report.unknown_mappings,
+            report.remote_duplicate_groups, report.remote_duplicate_candidates,
         )
         for detail in report.details:
-            if detail.get("status") in {"missing", "skipped", "unknown", "excluded"}:
+            if detail.get("status") in {"missing", "skipped", "unknown", "excluded", "remote_duplicate"}:
                 logger.info("StrmLinkGuard %s path=%s reason=%s", detail.get("status"), detail.get("path") or detail.get("mapping"), detail.get("reason"))
 
     @staticmethod
     def _log_apply(report: ApplyReport) -> None:
         logger.info(
-            "StrmLinkGuard 清理汇总 dry_run=%s deleted_strm=%d deleted_files=%d deleted_dirs=%d quarantined=%d already_missing=%d skipped=%d",
+            "StrmLinkGuard 清理汇总 dry_run=%s deleted_strm=%d deleted_files=%d deleted_dirs=%d quarantined=%d already_missing=%d skipped=%d remote_dry_run=%s remote_deleted=%d remote_already_missing=%d remote_skipped=%d",
             report.dry_run, report.deleted_strm, report.deleted_files, report.deleted_dirs, report.quarantined_files, report.already_missing, report.skipped,
+            report.remote_dry_run, report.remote_deleted_files, report.remote_already_missing, report.remote_skipped,
         )
         for detail in report.details:
             logger.info("StrmLinkGuard 文件操作 status=%s path=%s reason=%s", detail.get("status"), detail.get("path"), detail.get("reason"))

@@ -8,6 +8,7 @@ from strmlinkguard.core import (
     RemoteItem,
     RemoteUnknown,
     apply_groups,
+    apply_remote_duplicates,
 )
 
 
@@ -16,6 +17,8 @@ class MockRemote:
         self.items = items
         self.roots = roots or {}
         self.fail = fail
+        self.deleted: list[str] = []
+        self.deleted_ids: list[str] = []
 
     def get_item_strict(self, storage: str, path: str):
         if self.fail:
@@ -27,17 +30,31 @@ class MockRemote:
             raise self.fail
         return self.items.get(item.path, [])
 
+    def delete_file(self, item: RemoteItem):
+        self.deleted.append(item.path)
+        self.deleted_ids.append(str(item.fileid or ""))
+        for parent, children in list(self.items.items()):
+            self.items[parent] = [child for child in children if str(child.fileid or "") != str(item.fileid or "")]
+        return True
 
-def remote_file(storage: str, path: str) -> RemoteItem:
-    return RemoteItem(storage, path, "file", Path(path).name)
+
+def remote_file(
+    storage: str,
+    path: str,
+    *,
+    fileid: str | None = None,
+    modify_time: float | None = None,
+    size: int | None = 100,
+) -> RemoteItem:
+    return RemoteItem(storage, path, "file", Path(path).name, fileid=fileid, modify_time=modify_time, size=size)
 
 
 def remote_dir(storage: str, path: str) -> RemoteItem:
     return RemoteItem(storage, path, "dir", Path(path).name)
 
 
-def scanner(remote: MockRemote) -> GuardScanner:
-    return GuardScanner(remote, media_extensions=[".mkv", ".mp4"])
+def scanner(remote: MockRemote, *, remote_dedupe_enabled: bool = False) -> GuardScanner:
+    return GuardScanner(remote, media_extensions=[".mkv", ".mp4"], remote_dedupe_enabled=remote_dedupe_enabled)
 
 
 def test_existing_remote_file_is_not_deleted(tmp_path: Path):
@@ -348,3 +365,148 @@ def test_directory_replaced_after_scan_is_not_removed(tmp_path: Path):
     assert replacement.exists()
     assert media_dir.is_dir()
     assert moved.is_dir()
+
+
+def test_remote_dedupe_keeps_newest_and_deletes_only_older_on_explicit_apply(tmp_path: Path):
+    root = tmp_path / "strm"
+    root.mkdir()
+    (root / "Movie.strm").write_text("latest remote target", encoding="utf-8")
+    older = remote_file("115", "/媒体库/Movie.mkv", fileid="101", modify_time=1000)
+    newer = remote_file("115", "/媒体库/Movie.mkv", fileid="202", modify_time=2000)
+    remote = MockRemote({"/媒体库": [older, newer]})
+
+    report = scanner(remote, remote_dedupe_enabled=True).scan(
+        [{"name": "x", "local": str(root), "remote": "/媒体库"}], "115"
+    )
+
+    assert report.valid == 1
+    assert report.missing == 0
+    assert report.remote_duplicate_candidates == 1
+    assert len(report.remote_groups) == 1
+    assert report.remote_groups[0].retained.fileid == "202"
+    preview = apply_remote_duplicates(report.remote_groups, remote, dry_run=True, allow_delete=True)
+    assert preview.deleted_files == 0
+    assert preview.details[0]["status"] == "would_delete_remote"
+    assert remote.deleted == []
+
+    result = apply_remote_duplicates(report.remote_groups, remote, dry_run=False, allow_delete=True)
+    assert result.deleted_files == 1
+    assert remote.deleted_ids == ["101"]
+    assert "202" not in remote.deleted_ids
+
+    repeated = apply_remote_duplicates(report.remote_groups, remote, dry_run=False, allow_delete=True)
+    assert repeated.deleted_files == 0
+    assert repeated.already_missing == 1
+    assert remote.deleted_ids == ["101"]
+
+
+def test_remote_dedupe_keeps_different_media_extensions_as_ambiguous(tmp_path: Path):
+    root = tmp_path / "strm"
+    root.mkdir()
+    (root / "Movie.strm").write_text("x", encoding="utf-8")
+    remote = MockRemote({"/媒体库": [
+        remote_file("115", "/媒体库/Movie.mkv", fileid="mkv", modify_time=100),
+        remote_file("115", "/媒体库/Movie.mp4", fileid="mp4", modify_time=200),
+    ]})
+
+    report = scanner(remote, remote_dedupe_enabled=True).scan(
+        [{"name": "x", "local": str(root), "remote": "/媒体库"}], "115"
+    )
+
+    assert report.remote_groups == []
+    assert report.remote_duplicate_candidates == 0
+    assert report.skipped == 1
+    assert remote.deleted == []
+    assert "不同完整文件名" in report.details[0]["reason"]
+
+
+def test_remote_dedupe_ambiguous_timestamps_or_missing_identity_keep_everything(tmp_path: Path):
+    root = tmp_path / "strm"
+    root.mkdir()
+    (root / "Movie.strm").write_text("x", encoding="utf-8")
+    cases = [
+        [
+            remote_file("115", "/媒体库/Movie.mkv", fileid="1", modify_time=100),
+            remote_file("115", "/媒体库/Movie.mkv", fileid="2", modify_time=100),
+        ],
+        [
+            remote_file("115", "/媒体库/Movie.mkv", fileid="1", modify_time=None),
+            remote_file("115", "/媒体库/Movie.mkv", fileid="2", modify_time=200),
+        ],
+        [
+            remote_file("115", "/媒体库/Movie.mkv", fileid=None, modify_time=100),
+            remote_file("115", "/媒体库/Movie.mkv", fileid="2", modify_time=200),
+        ],
+    ]
+    for candidates in cases:
+        remote = MockRemote({"/媒体库": candidates})
+        report = scanner(remote, remote_dedupe_enabled=True).scan(
+            [{"name": "x", "local": str(root), "remote": "/媒体库"}], "115"
+        )
+        assert report.remote_groups == []
+        assert report.skipped == 1
+        assert report.missing == 0
+        assert remote.deleted == []
+
+
+def test_remote_delete_failure_is_skipped_and_not_retried_as_success(tmp_path: Path):
+    root = tmp_path / "strm"
+    root.mkdir()
+    (root / "Movie.strm").write_text("x", encoding="utf-8")
+    older = remote_file("115", "/媒体库/Movie.mkv", fileid="1", modify_time=100)
+    newer = remote_file("115", "/媒体库/Movie.mkv", fileid="2", modify_time=200)
+
+    class FailedDeleteRemote(MockRemote):
+        def delete_file(self, item: RemoteItem):
+            return False
+
+    remote = FailedDeleteRemote({"/媒体库": [older, newer]})
+    report = scanner(remote, remote_dedupe_enabled=True).scan(
+        [{"name": "x", "local": str(root), "remote": "/媒体库"}], "115"
+    )
+    result = apply_remote_duplicates(report.remote_groups, remote, dry_run=False, allow_delete=True)
+
+    assert result.deleted_files == 0
+    assert result.skipped == 1
+    assert "未确认" in result.details[0]["reason"]
+
+
+def test_remote_dedupe_skips_if_different_format_appears_after_scan(tmp_path: Path):
+    root = tmp_path / "strm"
+    root.mkdir()
+    (root / "Movie.strm").write_text("x", encoding="utf-8")
+    older = remote_file("115", "/媒体库/Movie.mkv", fileid="1", modify_time=100)
+    newer = remote_file("115", "/媒体库/Movie.mkv", fileid="2", modify_time=200)
+    remote = MockRemote({"/媒体库": [older, newer]})
+    report = scanner(remote, remote_dedupe_enabled=True).scan(
+        [{"name": "x", "local": str(root), "remote": "/媒体库"}], "115"
+    )
+
+    remote.items["/媒体库"].append(remote_file("115", "/媒体库/Movie.mp4", fileid="3", modify_time=50))
+    result = apply_remote_duplicates(report.remote_groups, remote, dry_run=False, allow_delete=True)
+
+    assert result.deleted_files == 0
+    assert result.skipped == 1
+    assert remote.deleted_ids == []
+    assert "不同完整文件名" in result.details[0]["reason"]
+
+
+def test_remote_dedupe_rechecks_newest_identity_before_deleting(tmp_path: Path):
+    root = tmp_path / "strm"
+    root.mkdir()
+    (root / "Movie.strm").write_text("x", encoding="utf-8")
+    older = remote_file("115", "/媒体库/Movie.mkv", fileid="1", modify_time=100)
+    scanned_newest = remote_file("115", "/媒体库/Movie.mkv", fileid="2", modify_time=200)
+    remote = MockRemote({"/媒体库": [older, scanned_newest]})
+    report = scanner(remote, remote_dedupe_enabled=True).scan(
+        [{"name": "x", "local": str(root), "remote": "/媒体库"}], "115"
+    )
+
+    replacement_newest = remote_file("115", "/媒体库/Movie.mkv", fileid="3", modify_time=300)
+    remote.items["/媒体库"] = [older, scanned_newest, replacement_newest]
+    result = apply_remote_duplicates(report.remote_groups, remote, dry_run=False, allow_delete=True)
+
+    assert result.deleted_files == 0
+    assert result.skipped == 1
+    assert remote.deleted_ids == []
+    assert "身份已变化" in result.details[0]["reason"]

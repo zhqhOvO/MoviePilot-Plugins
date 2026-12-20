@@ -54,7 +54,7 @@ async function refresh() {
 }
 async function start(action) {
   if (running.value || busy.value) return
-  if (action === 'clean' && !window.confirm('按当前配置重新扫描并处理失效 STRM。若已关闭演练并允许真实删除，符合规则的 STRM 与 mediainfo 文件会被删除，并按配置清理因此变空的文件夹。是否继续？')) return
+  if (action === 'clean' && !window.confirm('按当前配置重新扫描并处理失效 STRM。若已关闭演练并允许真实删除，符合规则的本地 STRM、mediainfo 文件，以及已启用且确认较旧的远端重复媒体会被处理。是否继续？')) return
   busy.value = action
   errorMessage.value = ''
   try {
@@ -81,7 +81,14 @@ async function stop() {
   }
 }
 function statusText(value) {
-  return ({ missing: '远端缺失', would_delete: '演练候选', deleted: '已删除', deleted_dir: '已删除空文件夹', kept_dir: '文件夹仍有内容，已保留', quarantined: '已隔离', skipped: '已跳过', unknown: '状态未知', valid: '有效', excluded: '已排除', already_missing: '已不存在', stopped: '已停止' })[value] || value || '—'
+  return ({ missing: '远端缺失', remote_duplicate: '远端重复候选', would_delete: '演练候选', would_delete_remote: '演练远端候选', deleted: '已删除', remote_deleted: '已删除远端文件', deleted_dir: '已删除空文件夹', kept_dir: '文件夹仍有内容，已保留', quarantined: '已隔离', skipped: '已跳过', unknown: '状态未知', valid: '有效', excluded: '已排除', already_missing: '已不存在', remote_already_missing: '远端已不存在', stopped: '已停止' })[value] || value || '—'
+}
+function rowPath(row) {
+  const paths = row.files?.length ? [...row.files] : [row.path || row.mapping || '—', ...(row.companions || [])]
+  if (row.remote_retained) paths.push('保留最新：' + row.remote_retained)
+  if (row.remote_delete_candidates?.length) paths.push('旧候选：' + row.remote_delete_candidates.join('、'))
+  if (row.retained) paths.push('保留：' + row.retained)
+  return paths.filter(Boolean).join(' · ')
 }
 onMounted(refresh)
 onUnmounted(() => { disposed = true; if (timer) window.clearTimeout(timer) })
@@ -119,17 +126,19 @@ onUnmounted(() => { disposed = true; if (timer) window.clearTimeout(timer) })
       <article class="metric"><span>跳过 / 未知</span><strong>{{ Number(state.scan.skipped || 0) + Number(state.scan.unknown_mappings || 0) }}</strong></article>
       <article v-if="state.apply && Object.keys(state.apply).length" class="metric"><span>{{ state.apply.dry_run ? '拟处理文件' : '已处理文件' }}</span><strong>{{ state.apply.dry_run ? (state.scan.candidate_files || 0) : (Number(state.apply.deleted_files || 0) + Number(state.apply.quarantined_files || 0)) }}</strong></article>
       <article v-if="state.apply && Object.keys(state.apply).length" class="metric"><span>清理空文件夹</span><strong>{{ state.apply.deleted_dirs || 0 }}</strong></article>
+      <article v-if="state.scan.remote_duplicate_candidates" class="metric"><span>远端旧重复候选</span><strong>{{ state.scan.remote_duplicate_candidates }}</strong></article>
+      <article v-if="state.apply && (state.apply.remote_candidate_files || state.apply.remote_deleted_files || state.apply.remote_skipped)" class="metric"><span>{{ state.apply.remote_dry_run ? '拟处理远端旧文件' : '已处理远端旧文件' }}</span><strong>{{ state.apply.remote_dry_run ? (state.apply.remote_candidate_files || 0) : (state.apply.remote_deleted_files || 0) }}</strong></article>
     </section>
 
     <section class="panel">
       <div class="section-heading"><div><h3>扫描与处理记录</h3><p>展示最近 200 条记录及跳过原因。</p></div><span v-if="state.finished_at" class="finished">完成：{{ state.finished_at }}</span></div>
       <div v-if="rows.length" class="table-wrap"><table><thead><tr><th>阶段</th><th>状态</th><th>路径 / 映射</th><th>原因</th></tr></thead><tbody>
-        <tr v-for="(row, index) in rows" :key="index"><td class="muted">{{ row.section }}</td><td><v-chip size="x-small" :color="row.status === 'deleted' ? 'error' : row.status === 'valid' ? 'success' : row.status === 'unknown' || row.status === 'skipped' ? 'warning' : 'primary'" variant="tonal">{{ statusText(row.status) }}</v-chip></td><td class="path">{{ row.files?.length ? row.files.join(' · ') : [row.path || row.mapping || '—', ...(row.companions || [])].join(' · ') }}</td><td class="reason">{{ row.reason || '—' }}</td></tr>
+        <tr v-for="(row, index) in rows" :key="index"><td class="muted">{{ row.section }}</td><td><v-chip size="x-small" :color="['deleted', 'remote_deleted'].includes(row.status) ? 'error' : ['valid', 'remote_duplicate'].includes(row.status) ? 'success' : row.status === 'unknown' || row.status === 'skipped' ? 'warning' : 'primary'" variant="tonal">{{ statusText(row.status) }}</v-chip></td><td class="path">{{ rowPath(row) }}</td><td class="reason">{{ row.reason || '—' }}</td></tr>
       </tbody></table></div>
       <div v-else class="empty"><v-icon>mdi-clipboard-text-search-outline</v-icon><span>还没有扫描记录，点击“扫描预览”开始检查。</span></div>
       <div v-if="state.scan?.details_truncated || state.apply?.details_truncated" class="truncated">详情较多，以上仅显示部分记录；汇总数字为完整统计。</div>
     </section>
-    <v-alert type="warning" variant="tonal" density="compact" prepend-icon="mdi-shield-lock-outline">远端鉴权失败、超时、限流、目录遍历不完整、路径不安全或配对歧义时一律按未知处理并保留文件。</v-alert>
+    <v-alert type="warning" variant="tonal" density="compact" prepend-icon="mdi-shield-lock-outline">远端鉴权失败、超时、限流、目录遍历不完整、路径不安全、修改时间缺失/相同或配对歧义时一律按未知处理并保留文件；远端旧重复媒体删除还需单独开启开关。</v-alert>
   </div>
 </template>
 

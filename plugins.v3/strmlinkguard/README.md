@@ -1,8 +1,10 @@
-# StrmLinkGuard
+# STRM 链接守卫
 
-## v0.4.1：整理通知排版
+## v0.5.0：远端旧重复媒体清理与通知模板
 
-任务通知改为分区展示来源、执行模式、扫描统计和处理结果；数字带千位分隔符，并按演练、直接删除或隔离模式显示对应信息，避免把拟处理数量误报为已删除数量。
+新增可选的远端重复媒体处理：同一相对目录、同一完整文件名有多个候选时，按 MoviePilot 返回的修改时间保留最新文件；不同扩展名会被视为不同媒体候选而保留。仅在额外启用远端删除、关闭演练并开启真实删除后才删除旧候选。时间或身份无法确认时保留全部文件。
+
+任务通知改为可配置的沙箱 Jinja2 模板，默认按来源、执行模式、扫描统计和处理结果分区展示；数字带千位分隔符，并按演练、直接删除或隔离模式分别报告。模板语法错误或渲染结果为空时回退到内置报告。插件标题现为“STRM 链接守卫”。
 
 ## v0.4.0：安全清理本次产生的空目录
 
@@ -28,6 +30,7 @@ MoviePilot-Plugins/
 ├─ plugins.v3/strmlinkguard/
 │  ├─ __init__.py                 # MoviePilot 插件适配层
 │  ├─ core.py                     # 扫描、配对、fail-closed 与安全清理核心
+│  ├─ notifications.py            # Jinja2 通知模板与安全回退
 │  ├─ dist/assets/remoteEntry.js  # MoviePilot 加载的 Vue 联邦入口
 │  └─ ui/                         # Vue 配置页、任务页及其构建源码
 │     ├─ package.json
@@ -36,7 +39,9 @@ MoviePilot-Plugins/
 ├─ tests/
 │  ├─ conftest.py
 │  ├─ requirements.txt
-│  └─ v3/strmlinkguard/test_core.py
+│  └─ v3/strmlinkguard/
+│     ├─ test_core.py
+│     └─ test_notification.py
 ├─ ADAPTATION_NOTES.md
 └─ README.md
 ```
@@ -128,4 +133,17 @@ MoviePilot-Plugins/
 python -m pytest -q tests/v3/strmlinkguard
 ```
 
-本次使用隔离 Python 环境执行核心测试，结果为 22 passed（含空目录安全边界和任务通知格式测试）；前端 6 项目录选择/进度文案测试通过，Vue 联邦生产构建通过。未在真实 MoviePilot 进程或真实 115 账号中做端到端操作，因此不把构建和 mock 测试表述为真实账号集成验证。
+当前源码测试结果：Python 32 passed；前端 6 项目录选择/进度文案测试通过，Vue 联邦生产构建通过。测试使用 mock，不代表在真实 MoviePilot 进程或真实 115 账号中完成了端到端验证。
+
+
+## 远端重复媒体（可选）
+
+当同一相对目录、同一完整文件名在 MoviePilot 远端返回多个条目时，可在配置页开启“处理远端重复媒体”。插件只使用 MoviePilot `FileItem.modify_time` / `modify_time_ns` 公共字段比较修改时间，保留唯一最新的候选，其余较旧候选进入预览清单。不同扩展名（例如 `.mkv` 与 `.mp4`）可能是不同片源，不会按重复项删除。
+
+远端物理删除还需要同时开启“允许删除远端旧文件”、关闭演练模式并开启真实删除。修改时间缺失或相同、`fileid` 缺失、删除前身份变化、StorageChain 未确认成功或请求异常时，所有对应远端候选均保留。
+
+## 通知模板
+
+通知可在配置页使用 Jinja2 模板，支持 `{{ variable }}` 和 `{% if condition %}...{% endif %}`。可用变量包括 `source_label`、`mode_label`、`scanned`、`valid`、`missing`、`skipped_total`、`candidate_files`、`deleted_strm`、`deleted_files`、`deleted_dirs`、`remote_duplicate_candidates`、`remote_deleted_files`；也可使用 `scan` 和 `apply` 字典。`count` 过滤器可添加千位分隔符，例如 `{{ scanned|count }}`。
+
+你提供的 `site_name`、`artist`、`torrent_title` 等字段属于站点/种子通知上下文，StrmLinkGuard 的清理任务没有这些数据，不能直接用来填充扫描通知。模板只引用这些字段时会回退到内置清理报告，避免发出空通知。若要改 MoviePilot 全局的站点/种子通知模板，需要在 MoviePilot 对应通知配置中修改，不属于此插件的通知范围。

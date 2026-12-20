@@ -12,6 +12,9 @@ export const DEFAULT_CONFIG = Object.freeze({
   quarantine_enabled: false,
   quarantine_dir: '',
   cleanup_empty_dirs: true,
+  remote_dedupe_enabled: false,
+  remote_allow_delete: false,
+  notification_template: '',
   notify: false,
 })
 
