@@ -25,7 +25,7 @@
     "name": "STRM 链接守卫",
     "description": "安全核对本地 STRM 与 MoviePilot 115 媒体库，远端明确缺失后清理 STRM 与 mediainfo 配套文件；可按修改时间清理远端旧重复媒体",
     "labels": "工具,云盘",
-    "version": "0.5.3",
+    "version": "0.5.4",
     "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Frontend/refs/heads/v2/src/assets/images/misc/u115.png",
     "author": "OpenAI",
     "release": true,
@@ -33,6 +33,7 @@
     "level": 1,
     "v3t": false,
     "history": {
+      "0.5.4": "移除隔离目录功能，失效文件在显式开启真实清理权限后直接删除；旧版隔离功能启用时升级会自动关闭真实清理权限。",
       "0.5.3": "新增远端同名重复文件手动选择删除；移除演练模式，真实删除权限仍默认关闭；清理操作明确提示会重新扫描。",
       "0.5.2": "任务详情页新增“设置”按钮，可直接打开插件配置。",
       "0.5.1": "修改时间相同的远端同名候选，按 fileid 稳定保留一个并将其余列入清理候选；删除前继续复核身份。",

@@ -8,8 +8,6 @@ export const DEFAULT_CONFIG = Object.freeze({
   exclude_rules: '',
   schedule_enabled: true,
   schedule_cron: '0 3 * * *',
-  quarantine_enabled: false,
-  quarantine_dir: '',
   cleanup_empty_dirs: true,
   remote_dedupe_enabled: false,
   remote_allow_delete: false,

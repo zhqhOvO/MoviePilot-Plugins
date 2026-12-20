@@ -302,31 +302,6 @@ def test_dry_run_does_not_remove_files_or_directories(tmp_path: Path):
     assert media_dir.is_dir()
 
 
-def test_quarantine_removes_source_dirs_only_after_successful_move(tmp_path: Path):
-    root = tmp_path / "strm"
-    media_dir = root / "MovieFolder"
-    media_dir.mkdir(parents=True)
-    (media_dir / "Movie.strm").write_text("x", encoding="utf-8")
-    quarantine = tmp_path / "quarantine"
-    report = scanner(MockRemote({"/媒体库": []})).scan(
-        [{"name": "x", "local": str(root), "remote": "/媒体库"}], "115"
-    )
-
-    result = apply_groups(
-        report.groups,
-        dry_run=False,
-        allow_delete=True,
-        quarantine_enabled=True,
-        quarantine_root=str(quarantine),
-    )
-
-    assert result.quarantined_files == 1
-    assert result.deleted_dirs == 1
-    assert not media_dir.exists()
-    assert (quarantine / "mapping-1" / "MovieFolder" / "Movie.strm").exists()
-    assert root.is_dir()
-
-
 def test_mapping_root_level_strm_is_removed_but_root_is_preserved(tmp_path: Path):
     root = tmp_path / "strm"
     root.mkdir()

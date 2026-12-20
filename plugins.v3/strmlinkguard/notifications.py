@@ -31,10 +31,6 @@ DEFAULT_NOTIFICATION_TEMPLATE = """任务来源：{{ source_label }}
 • 拟处理 STRM：{{ missing|count }}
 • 拟处理文件总数：{{ candidate_files|count }}（含 STRM 和配套文件）
 • 空文件夹：扫描预览不会清理
-{% elif quarantined_files > 0 %}
-• 物理删除文件：{{ deleted_files|count }}（含 STRM 和配套文件）
-• 移入隔离区文件：{{ quarantined_files|count }}（含 STRM 和配套文件）
-• 已清理空文件夹：{{ deleted_dirs|count }}
 {% else %}
 • 已删除 STRM：{{ deleted_strm|count }}
 • 已删除文件总数：{{ deleted_files|count }}（含 STRM 和配套文件）
@@ -93,7 +89,7 @@ def _context(source: str, scan: dict[str, Any], apply: dict[str, Any]) -> dict[s
     values.setdefault("remote_duplicate_candidates", _number(scan.get("remote_duplicate_candidates")))
     for name in (
         "scanned", "valid", "missing", "candidate_files", "deleted_files", "deleted_strm",
-        "deleted_dirs", "quarantined_files", "remote_deleted_files", "remote_already_missing",
+        "deleted_dirs", "remote_deleted_files", "remote_already_missing",
         "remote_skipped",
     ):
         values[name] = _number(values.get(name))

@@ -35,8 +35,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "exclude_rules": "",
     "schedule_enabled": True,
     "schedule_cron": "0 3 * * *",
-    "quarantine_enabled": False,
-    "quarantine_dir": "",
     "cleanup_empty_dirs": True,
     "remote_dedupe_enabled": False,
     "remote_allow_delete": False,
@@ -231,7 +229,7 @@ class StrmLinkGuard(_PluginBase):
     plugin_name = "STRM 链接守卫"
     plugin_desc = "安全扫描本地 STRM 与 MoviePilot 存储中的媒体文件，确认远端缺失后按规则清理。"
     plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Frontend/refs/heads/v2/src/assets/images/misc/u115.png"
-    plugin_version = "0.5.3"
+    plugin_version = "0.5.4"
     plugin_author = "OpenAI"
     author_url = "https://github.com/jxxghp/MoviePilot"
     plugin_config_prefix = "strmlinkguard_"
@@ -294,7 +292,13 @@ class StrmLinkGuard(_PluginBase):
         elif isinstance(config, dict):
             incoming.update(config)
         legacy_dry_run = incoming.pop("dry_run", None)  # 0.5.3：移除旧的演练模式配置
-        if self._as_bool(legacy_dry_run, False):
+        legacy_quarantine_enabled = self._as_bool(incoming.pop("quarantine_enabled", False), False)
+        incoming.pop("quarantine_dir", None)
+        if legacy_quarantine_enabled:
+            # 旧隔离模式升级后会变成直接物理删除；必须要求用户重新确认权限。
+            incoming["allow_delete"] = False
+            logger.warning("StrmLinkGuard 旧版隔离目录功能已移除，为避免升级后改为直接物理删除，真实清理权限已关闭；请检查预览后重新开启")
+        elif self._as_bool(legacy_dry_run, False):
             # 旧版演练开启时，即使 allow_delete 曾经打开，也不允许升级后静默开始删除。
             incoming["allow_delete"] = False
             logger.warning("StrmLinkGuard 升级后已关闭旧配置中的真实清理权限；请检查预览并在设置中重新明确开启")
@@ -372,11 +376,9 @@ class StrmLinkGuard(_PluginBase):
                     },
                     {"component": "VTextarea", "props": {"model": "exclude_rules", "label": "排除规则（每行一个 glob，相对于本地映射根目录）", "rows": 3}},
                     {"component": "VSwitch", "props": {"model": "allow_delete", "label": "允许执行真实删除"}},
-                    {"component": "VSwitch", "props": {"model": "quarantine_enabled", "label": "使用隔离目录替代物理删除"}},
                     {"component": "VSwitch", "props": {"model": "cleanup_empty_dirs", "label": "删除文件后清理因此变空的目录"}},
                     {"component": "VSwitch", "props": {"model": "remote_dedupe_enabled", "label": "自动按修改时间去重远端媒体（默认关闭）"}},
                     {"component": "VSwitch", "props": {"model": "remote_allow_delete", "label": "允许删除远端重复文件（需同时开启真实删除）"}},
-                    {"component": "VTextField", "props": {"model": "quarantine_dir", "label": "隔离目录（隔离模式必填）", "placeholder": "/strm-quarantine"}},
                     {"component": "VSwitch", "props": {"model": "schedule_enabled", "label": "启用定时任务"}},
                     {"component": "VTextField", "props": {"model": "schedule_cron", "label": "定时规则（5 段 cron，默认每天 03:00）", "hint": "例如 0 3 * * *。任务会按“允许真实清理”开关执行。", "persistentHint": True}},
                     {"component": "VSwitch", "props": {"model": "notify", "label": "任务完成后发送 MoviePilot 通知"}},
@@ -636,8 +638,6 @@ class StrmLinkGuard(_PluginBase):
                 report.groups,
                 dry_run=effective_dry_run,
                 allow_delete=allow_delete,
-                quarantine_enabled=self._as_bool(self._config.get("quarantine_enabled", False)),
-                quarantine_root=str(self._config.get("quarantine_dir") or "").strip() or None,
                 cleanup_empty_dirs=self._as_bool(self._config.get("cleanup_empty_dirs", True), True),
                 stop_event=stop_event,
             )
@@ -712,8 +712,8 @@ class StrmLinkGuard(_PluginBase):
     @staticmethod
     def _log_apply(report: ApplyReport) -> None:
         logger.info(
-            "StrmLinkGuard 清理汇总 dry_run=%s deleted_strm=%d deleted_files=%d deleted_dirs=%d quarantined=%d already_missing=%d skipped=%d remote_dry_run=%s remote_deleted=%d remote_already_missing=%d remote_skipped=%d",
-            report.dry_run, report.deleted_strm, report.deleted_files, report.deleted_dirs, report.quarantined_files, report.already_missing, report.skipped,
+            "StrmLinkGuard 清理汇总 dry_run=%s deleted_strm=%d deleted_files=%d deleted_dirs=%d already_missing=%d skipped=%d remote_dry_run=%s remote_deleted=%d remote_already_missing=%d remote_skipped=%d",
+            report.dry_run, report.deleted_strm, report.deleted_files, report.deleted_dirs, report.already_missing, report.skipped,
             report.remote_dry_run, report.remote_deleted_files, report.remote_already_missing, report.remote_skipped,
         )
         for detail in report.details:

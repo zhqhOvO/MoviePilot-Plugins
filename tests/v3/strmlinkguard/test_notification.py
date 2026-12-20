@@ -40,18 +40,6 @@ def test_dry_run_notification_reports_candidates_without_claiming_deletion():
     assert "已删除 STRM" not in text
 
 
-def test_quarantine_notification_separates_deleted_and_quarantined_totals():
-    text = format_notification(
-        "scheduled",
-        {"scanned": 3, "valid": 1, "missing": 2},
-        {"dry_run": False, "deleted_files": 1, "quarantined_files": 3, "deleted_dirs": 2},
-    )
-
-    assert "• 物理删除文件：1（含 STRM 和配套文件）" in text
-    assert "• 移入隔离区文件：3（含 STRM 和配套文件）" in text
-    assert "• 已清理空文件夹：2" in text
-
-
 def test_custom_jinja2_template_supports_conditionals_and_host_variables():
     template = """{% if source_label %}来源：{{ source_label }}{% endif %}
 {% if missing %}缺失：{{ missing|count }}{% endif %}

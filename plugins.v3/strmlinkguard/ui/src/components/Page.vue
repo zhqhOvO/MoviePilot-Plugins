@@ -128,7 +128,7 @@ async function stop() {
   }
 }
 function statusText(value) {
-  return ({ missing: '远端缺失', remote_duplicate: '远端重复候选', would_delete: '预览候选', would_delete_remote: '预览远端候选', deleted: '已删除', remote_deleted: '已删除远端文件', deleted_dir: '已删除空文件夹', kept_dir: '文件夹仍有内容，已保留', quarantined: '已隔离', skipped: '已跳过', unknown: '状态未知', valid: '有效', excluded: '已排除', already_missing: '已不存在', remote_already_missing: '远端已不存在', stopped: '已停止' })[value] || value || '—'
+  return ({ missing: '远端缺失', remote_duplicate: '远端重复候选', would_delete: '预览候选', would_delete_remote: '预览远端候选', deleted: '已删除', remote_deleted: '已删除远端文件', deleted_dir: '已删除空文件夹', kept_dir: '文件夹仍有内容，已保留', skipped: '已跳过', unknown: '状态未知', valid: '有效', excluded: '已排除', already_missing: '已不存在', remote_already_missing: '远端已不存在', stopped: '已停止' })[value] || value || '—'
 }
 function rowPath(row) {
   const paths = row.files?.length ? [...row.files] : [row.path || row.mapping || '—', ...(row.companions || [])]
@@ -191,7 +191,7 @@ onUnmounted(() => { disposed = true; if (timer) window.clearTimeout(timer) })
       <article class="metric"><span>远端有效</span><strong class="good">{{ state.scan.valid || 0 }}</strong></article>
       <article class="metric"><span>确认缺失</span><strong class="bad">{{ state.scan.missing || 0 }}</strong></article>
       <article class="metric"><span>跳过 / 未知</span><strong>{{ Number(state.scan.skipped || 0) + Number(state.scan.unknown_mappings || 0) }}</strong></article>
-      <article v-if="state.apply && Object.keys(state.apply).length && state.mode !== 'manual_remote_delete'" class="metric"><span>{{ state.apply.dry_run ? '拟处理文件' : '已处理文件' }}</span><strong>{{ state.apply.dry_run ? (state.scan.candidate_files || 0) : (Number(state.apply.deleted_files || 0) + Number(state.apply.quarantined_files || 0)) }}</strong></article>
+      <article v-if="state.apply && Object.keys(state.apply).length && state.mode !== 'manual_remote_delete'" class="metric"><span>{{ state.apply.dry_run ? '拟处理文件' : '已处理文件' }}</span><strong>{{ state.apply.dry_run ? (state.scan.candidate_files || 0) : (Number(state.apply.deleted_files || 0)) }}</strong></article>
       <article v-if="state.apply && Object.keys(state.apply).length" class="metric"><span>清理空文件夹</span><strong>{{ state.apply.deleted_dirs || 0 }}</strong></article>
       <article v-if="state.scan.remote_duplicate_candidates" class="metric"><span>远端旧重复候选</span><strong>{{ state.scan.remote_duplicate_candidates }}</strong></article>
       <article v-if="state.apply && (state.apply.remote_candidate_files || state.apply.remote_deleted_files || state.apply.remote_skipped)" class="metric"><span>{{ state.apply.remote_dry_run ? '拟处理远端重复文件' : '已处理远端重复文件' }}</span><strong>{{ state.apply.remote_dry_run ? (state.apply.remote_candidate_files || 0) : (state.apply.remote_deleted_files || 0) }}</strong></article>

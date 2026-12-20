@@ -54,8 +54,10 @@ test('任务进度阶段显示中文；未知阶段保留原文以便诊断', ()
 })
 
 
-test('真实清理不再提供演练模式配置；初始真实删除权限仍关闭', () => {
+test('真实清理不再提供演练或隔离模式；真实删除权限仍默认关闭', () => {
   assert.equal(Object.hasOwn(DEFAULT_CONFIG, 'dry_run'), false)
+  assert.equal(Object.hasOwn(DEFAULT_CONFIG, 'quarantine_enabled'), false)
+  assert.equal(Object.hasOwn(DEFAULT_CONFIG, 'quarantine_dir'), false)
   assert.equal(DEFAULT_CONFIG.allow_delete, false)
   assert.equal(DEFAULT_CONFIG.remote_allow_delete, false)
 })

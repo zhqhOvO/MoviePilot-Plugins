@@ -14,8 +14,11 @@ const injectedSdk = inject('moviepilot:sdk', null)
 const sdk = computed(() => props.hostSdk ?? injectedSdk)
 const config = reactive({ ...DEFAULT_CONFIG, ...props.initialConfig })
 const legacyDryRunEnabled = config.dry_run === true || config.dry_run === 1 || ['true', '1', 'yes', 'on'].includes(String(config.dry_run).toLowerCase())
-if (legacyDryRunEnabled) config.allow_delete = false
+const legacyQuarantineEnabled = config.quarantine_enabled === true || config.quarantine_enabled === 1 || ['true', '1', 'yes', 'on'].includes(String(config.quarantine_enabled).toLowerCase())
+if (legacyDryRunEnabled || legacyQuarantineEnabled) config.allow_delete = false
 delete config.dry_run
+delete config.quarantine_enabled
+delete config.quarantine_dir
 const initialMappings = parseMappings(config.mappings_json)
 const mappings = ref(initialMappings.mappings.map((mapping) => ({ ...mapping })))
 const mappingError = ref(initialMappings.error)
@@ -24,7 +27,7 @@ const previousStorageId = ref(String(config.storage_id || ''))
 const loadingStorages = ref(false)
 const busyKey = ref('')
 const errorMessage = ref('')
-const infoMessage = ref(legacyDryRunEnabled ? '已移除旧版演练模式；为防止升级后意外删除，真实清理权限已关闭。检查扫描结果后可在此页重新开启。' : '')
+const infoMessage = ref(legacyQuarantineEnabled ? '旧版“使用隔离目录”功能已移除；为防止升级后从移动文件变为直接物理删除，真实清理权限已关闭。检查扫描结果后可在此页重新开启。' : legacyDryRunEnabled ? '已移除旧版演练模式；为防止升级后意外删除，真实清理权限已关闭。检查扫描结果后可在此页重新开启。' : '')
 
 const supportsFolderPicker = computed(() => Boolean(sdk.value?.supports?.('files.select') && sdk.value?.files?.select))
 const selectedStorage = computed(() => storageOptions.value.find((item) => item.value === config.storage_id))
@@ -132,6 +135,8 @@ function saveConfig() {
   }
   const saved = { ...config, mappings_json: serializeMappings(cleaned) }
   delete saved.dry_run
+  delete saved.quarantine_enabled
+  delete saved.quarantine_dir
   emit('save', saved)
 }
 
@@ -232,11 +237,9 @@ onMounted(loadStorages)
       <div class="section-heading"><div class="section-icon">04</div><div><h3>清理安全</h3><p>扫描预览始终不删除；执行清理时会重新扫描，开启相应删除权限后才会实际处理。</p></div></div>
       <div class="safety-options">
         <div class="safety-option"><v-switch v-model="config.allow_delete" color="error" label="允许执行真实删除" hide-details inset /><span>开启后，“重新扫描并清理”及定时任务会处理本地失效 STRM；远端重复文件另需开启下方开关。关闭时只列出本地候选。</span></div>
-        <div class="safety-option"><v-switch v-model="config.quarantine_enabled" color="primary" label="使用隔离目录" hide-details inset /><span>开启后移动文件而非直接物理删除。</span></div>
         <div class="safety-option"><v-switch v-model="config.cleanup_empty_dirs" color="primary" label="删除后清理空文件夹" hide-details inset /><span>只逐级删除本次处理后变空的目录；目录内还有任何文件或子目录就保留，映射根目录不会删除。</span></div>
         <div class="safety-option"><v-switch v-model="config.remote_dedupe_enabled" color="primary" label="自动按修改时间去重远端媒体" hide-details inset /><span>开启后，仅在“重新扫描并清理”中自动保留修改时间最新的同名文件；修改时间缺失时全部保留，相同时按 fileid 稳定保留一个。关闭自动去重后，仍可在详情页手动选择要删除的重复文件。</span></div>
         <div class="safety-option"><v-switch v-model="config.remote_allow_delete" color="error" label="允许删除远端重复文件" hide-details inset /><span>用于自动去重和手动勾选删除；还必须开启上方真实删除权限，并通过远端身份二次校验。</span></div>
-        <v-text-field v-model="config.quarantine_dir" class="quarantine-input" label="隔离目录" placeholder="隔离模式下填写安全目录" :disabled="!config.quarantine_enabled" variant="outlined" density="comfortable" hide-details />
       </div>
     </section>
 
@@ -294,7 +297,6 @@ onMounted(loadStorages)
 .safety-options { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 15px 20px; align-items: start; }
 .safety-option { display: flex; min-width: 0; flex-direction: column; align-items: flex-start; gap: 3px; }
 .safety-option span { padding-left: 4px; color: rgba(var(--v-theme-on-surface), .62); font-size: 12px; line-height: 1.45; }
-.quarantine-input { grid-column: 1 / -1; }
 .schedule-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 1fr); gap: 18px; align-items: center; }
 .notify-switch { margin-top: 12px; }
 .notification-template { margin-top: 10px; }
@@ -311,6 +313,6 @@ onMounted(loadStorages)
   .directory-control { align-items: stretch; flex-direction: column; }
   .picker-button { width: 100%; }
   .form-grid, .safety-options, .schedule-row { grid-template-columns: minmax(0, 1fr); }
-  .full-row, .quarantine-input { grid-column: auto; }
+  .full-row { grid-column: auto; }
 }
 </style>

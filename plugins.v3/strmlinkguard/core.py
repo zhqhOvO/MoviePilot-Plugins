@@ -160,7 +160,6 @@ class ApplyReport:
     deleted_files: int = 0
     deleted_strm: int = 0
     deleted_dirs: int = 0
-    quarantined_files: int = 0
     already_missing: int = 0
     skipped: int = 0
     dry_run: bool = True
@@ -177,7 +176,6 @@ class ApplyReport:
             "deleted_files": self.deleted_files,
             "deleted_strm": self.deleted_strm,
             "deleted_dirs": self.deleted_dirs,
-            "quarantined_files": self.quarantined_files,
             "already_missing": self.already_missing,
             "skipped": self.skipped,
             "dry_run": self.dry_run,
@@ -742,8 +740,6 @@ def apply_groups(
     *,
     dry_run: bool,
     allow_delete: bool,
-    quarantine_enabled: bool = False,
-    quarantine_root: Optional[str] = None,
     cleanup_empty_dirs: bool = True,
     stop_event: Optional[threading.Event] = None,
 ) -> ApplyReport:
@@ -759,27 +755,7 @@ def apply_groups(
             })
         return report
 
-    quarantine_base: Optional[Path] = None
-    if quarantine_enabled:
-        if not quarantine_root:
-            report.skipped += len(groups)
-            report.details.append({"status": "skipped", "reason": "隔离模式已开启但隔离目录为空"})
-            return report
-        quarantine_candidate = Path(quarantine_root).absolute()
-        if quarantine_candidate.exists() and quarantine_candidate.is_symlink():
-            report.skipped += len(groups)
-            report.details.append({"status": "skipped", "reason": "隔离目录是符号链接，拒绝移动"})
-            return report
-        for group in groups:
-            source_root = Path(group.local_root).resolve(strict=True)
-            if _is_path_under(quarantine_candidate, source_root) or _is_path_under(source_root, quarantine_candidate):
-                report.skipped += len(groups)
-                report.details.append({"status": "skipped", "reason": "隔离目录与本地映射根目录重叠"})
-                return report
-        quarantine_candidate.mkdir(parents=True, exist_ok=True)
-        quarantine_base = quarantine_candidate.resolve(strict=True)
-
-    # Only directories that contained a file actually moved/deleted are candidates.
+    # Only directories that contained a file actually deleted are candidates.
     # Ancestors are considered only after their child directory was removed.
     candidate_dirs: dict[Path, tuple[Path, tuple[int, int]]] = {}
 
@@ -806,27 +782,13 @@ def apply_groups(
                     if not _stamp_matches(stamp, root):
                         raise GuardError("文件在执行前发生变化")
                     parent_identity = _directory_identity(source.parent, root) if cleanup_empty_dirs and source.parent != root else None
-                    if quarantine_base is not None:
-                        relative = Path(stamp.path).absolute().relative_to(root)
-                        destination = quarantine_base / f"mapping-{group.mapping_index + 1}" / relative
-                        ensure_under_root(destination, quarantine_base, allow_missing=True)
-                        destination.parent.mkdir(parents=True, exist_ok=True)
-                        safe_destination = ensure_under_root(destination, quarantine_base, allow_missing=True)
-                        if safe_destination.exists():
-                            raise GuardError(f"隔离目标已存在，拒绝覆盖：{safe_destination}")
-                        source.rename(safe_destination)
-                        report.quarantined_files += 1
-                        if parent_identity is not None:
-                            candidate_dirs[source.parent] = (root, parent_identity)
-                        report.details.append({"path": str(source), "status": "quarantined", "reason": "按配置保留相对路径移动到隔离目录", "destination": str(safe_destination)})
-                    else:
-                        source.unlink()
-                        report.deleted_files += 1
-                        if parent_identity is not None:
-                            candidate_dirs[source.parent] = (root, parent_identity)
-                        if source.suffix.casefold() == ".strm":
-                            report.deleted_strm += 1
-                        report.details.append({"path": str(source), "status": "deleted", "reason": group.reason})
+                    source.unlink()
+                    report.deleted_files += 1
+                    if parent_identity is not None:
+                        candidate_dirs[source.parent] = (root, parent_identity)
+                    if source.suffix.casefold() == ".strm":
+                        report.deleted_strm += 1
+                    report.details.append({"path": str(source), "status": "deleted", "reason": group.reason})
                 except FileNotFoundError:
                     report.already_missing += 1
                     report.details.append({"path": stamp.path, "status": "already_missing", "reason": "目标在执行前已不存在，按幂等规则跳过"})
@@ -852,7 +814,7 @@ def apply_groups(
                     raise GuardError("目录在文件处理期间被替换，拒绝删除")
                 os.rmdir(directory)  # 原子操作：非空目录只会失败，不会递归删除内容。
                 report.deleted_dirs += 1
-                report.details.append({"path": str(directory), "status": "deleted_dir", "reason": "本次处理移走/删除文件后目录为空"})
+                report.details.append({"path": str(directory), "status": "deleted_dir", "reason": "本次删除文件后目录为空"})
                 if directory.parent != root and _is_path_under(directory.parent, root):
                     try:
                         parent_identity = _directory_identity(directory.parent, root)
