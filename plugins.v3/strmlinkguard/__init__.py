@@ -410,6 +410,7 @@ class StrmLinkGuard(_PluginBase):
             {"path": "/preview", "endpoint": self.api_preview, "methods": ["POST"], "auth": "bear", "summary": "启动只扫描预览"},
             {"path": "/clean", "endpoint": self.api_clean, "methods": ["POST"], "auth": "bear", "summary": "重新扫描后按显式安全配置清理"},
             {"path": "/remote-delete", "endpoint": self.api_remote_delete, "methods": ["POST"], "auth": "bear", "summary": "按用户选择删除同名远端重复文件"},
+            {"path": "/test-notification", "endpoint": self.api_test_notification, "methods": ["POST"], "auth": "bear", "summary": "发送测试通知"},
             {"path": "/stop", "endpoint": self.api_stop, "methods": ["POST"], "auth": "bear", "summary": "请求停止当前任务"},
         ]
 
@@ -435,6 +436,31 @@ class StrmLinkGuard(_PluginBase):
 
     def api_clean(self) -> dict[str, Any]:
         return self._start_job("clean", "manual")
+
+    def api_test_notification(self) -> dict[str, Any]:
+        """使用当前已保存模板发送一条零计数测试通知。"""
+        try:
+            text = format_notification(
+                "manual",
+                {},
+                {
+                    "dry_run": False,
+                    "deleted_strm": 0,
+                    "deleted_files": 0,
+                    "deleted_dirs": 0,
+                    "remote_deleted_files": 0,
+                    "remote_already_missing": 0,
+                    "remote_skipped": 0,
+                },
+                str(self._config.get("notification_template") or ""),
+            )
+            if not text:
+                return {"success": False, "message": "通知模板渲染结果为空，请先填写模板"}
+            self.post_message(mtype=MessageType.Plugin, title="StrmLinkGuard 测试通知", text=text)
+            return {"success": True, "message": "测试通知已发送"}
+        except Exception as exc:
+            logger.warning(f"StrmLinkGuard 发送测试通知失败：{exc}")
+            return {"success": False, "message": f"发送测试通知失败：{exc}"}
 
     def api_remote_delete(self, group_id: str, fileids_json: str, confirm: bool = False) -> dict[str, Any]:
         if not confirm:

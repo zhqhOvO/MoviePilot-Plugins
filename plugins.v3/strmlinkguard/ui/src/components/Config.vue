@@ -31,6 +31,7 @@ const infoMessage = ref(legacyQuarantineEnabled ? '旧版“使用隔离目录�
 
 const supportsFolderPicker = computed(() => Boolean(sdk.value?.supports?.('files.select') && sdk.value?.files?.select))
 const selectedStorage = computed(() => storageOptions.value.find((item) => item.value === config.storage_id))
+const pluginApiId = computed(() => props.sourcePluginId || props.pluginId || 'strmlinkguard')
 
 async function loadStorages() {
   if (!sdk.value?.catalogs?.storages) {
@@ -138,6 +139,26 @@ function saveConfig() {
   delete saved.quarantine_enabled
   delete saved.quarantine_dir
   emit('save', saved)
+}
+
+async function sendTestNotification() {
+  errorMessage.value = ''
+  infoMessage.value = ''
+  if (typeof props.api?.post !== 'function') {
+    errorMessage.value = '当前 MoviePilot 前端不支持插件 API 调用。'
+    return
+  }
+  busyKey.value = 'test-notification'
+  try {
+    const result = await props.api.post('plugin/' + encodeURIComponent(pluginApiId.value) + '/test-notification')
+    const data = result?.data ?? result
+    if (data?.success === false) throw new Error(data.message || '测试通知发送失败')
+    infoMessage.value = data?.message || '测试通知已发送。请先保存配置后再测试最新模板。'
+  } catch (error) {
+    errorMessage.value = error?.message || String(error)
+  } finally {
+    busyKey.value = ''
+  }
 }
 
 onMounted(loadStorages)
@@ -251,8 +272,9 @@ onMounted(loadStorages)
       </div>
       <v-switch v-model="config.notify" class="notify-switch" color="primary" label="任务完成后发送 MoviePilot 通知" hide-details inset />
       <v-textarea v-model="config.notification_template" class="notification-template" label="通知模板（Jinja2）" hint="支持 {{ 变量 }} 和 {% if 条件 %}...{% endif %}；留空使用默认模板。可用变量见下方说明。" persistent-hint rows="10" auto-grow variant="outlined" density="comfortable" />
+      <div class="notification-test-row"><v-btn variant="tonal" prepend-icon="mdi-bell-ring-outline" :loading="busyKey === 'test-notification'" :disabled="Boolean(busyKey)" @click="sendTestNotification">发送测试通知</v-btn><span>测试使用已保存的通知模板，不会执行扫描或删除。</span></div>
       <div class="template-help">常用变量：<code>source_label</code>、<code>mode_label</code>、<code>scanned</code>、<code>valid</code>、<code>missing</code>、<code>skipped_total</code>、<code>candidate_files</code>、<code>deleted_strm</code>、<code>deleted_files</code>、<code>deleted_dirs</code>、<code>remote_duplicate_candidates</code>、<code>remote_deleted_files</code>。</div>
-      <div class="template-help">此模板仅用于 STRM 链接守卫的清理结果通知；站点/种子通知变量（如 <code>site_name</code>、<code>torrent_title</code>、<code>artist</code>）不由本插件提供。若模板渲染结果为空或语法错误，将自动使用内置清理报告。</div>
+      <div class="template-help">此模板仅用于 STRM 链接守卫的清理结果通知；站点/种子通知变量（如 <code>site_name</code>、<code>torrent_title</code>、<code>artist</code>）不由本插件提供。若模板渲染结果为空或语法错误，将自动使用内置模板。</div>
     </section>
 
     <footer class="config-actions">
@@ -300,6 +322,8 @@ onMounted(loadStorages)
 .schedule-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 1fr); gap: 18px; align-items: center; }
 .notify-switch { margin-top: 12px; }
 .notification-template { margin-top: 10px; }
+.notification-test-row { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+.notification-test-row span { color: rgba(var(--v-theme-on-surface), .62); font-size: 12px; }
 .template-help { color: rgba(var(--v-theme-on-surface), .62); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
 .template-help code { padding: 1px 4px; border-radius: 4px; background: rgba(var(--v-theme-on-surface), .08); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; }
 .config-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 0 2px 3px; }

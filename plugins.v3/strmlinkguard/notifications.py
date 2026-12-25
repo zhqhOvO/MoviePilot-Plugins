@@ -16,30 +16,12 @@ _SOURCE_LABELS = {
 }
 
 # 可在配置页直接修改的 Jinja2 模板默认值。
-DEFAULT_NOTIFICATION_TEMPLATE = """任务来源：{{ source_label }}
-执行模式：{{ mode_label }}
-
-【扫描统计】
-• 扫描 STRM：{{ scanned|count }}
-• 远端有效：{{ valid|count }}
-• 确认缺失：{{ missing|count }}
-• 跳过 / 状态未知：{{ skipped_total|count }}
-{% if remote_duplicate_candidates or remote_duplicate_groups %}
-• 远端重复候选：{{ remote_duplicate_groups|count }} 组 / {{ remote_duplicate_candidates|count }} 个
-{% endif %}
-【处理结果】{% if dry_run %}
-• 拟处理 STRM：{{ missing|count }}
-• 拟处理文件总数：{{ candidate_files|count }}（含 STRM 和配套文件）
-• 空文件夹：扫描预览不会清理
-{% else %}
+DEFAULT_NOTIFICATION_TEMPLATE = """{% if not dry_run %}
+【处理结果】
 • 已删除 STRM：{{ deleted_strm|count }}
 • 已删除文件总数：{{ deleted_files|count }}（含 STRM 和配套文件）
 • 已清理空文件夹：{{ deleted_dirs|count }}
-{% endif %}
-{% if remote_candidate_files or remote_deleted_files or remote_already_missing or remote_skipped %}
-{% if remote_dry_run %}
-• 拟删除远端旧重复文件：{{ remote_candidate_files|count }}
-{% else %}
+{% if remote_deleted_files or remote_already_missing or remote_skipped %}
 • 已删除远端旧重复文件：{{ remote_deleted_files|count }}
 • 远端已不存在：{{ remote_already_missing|count }}
 • 远端跳过：{{ remote_skipped|count }}
