@@ -44,5 +44,19 @@
       "0.2.0": "按 MoviePilot v3 StorageChain 严格查询与分页目录遍历合同实现；增加 fail-closed、路径安全校验、演练/清理 API、定时任务、精确 mediainfo 配套规则和测试。"
     },
     "plugin_readme": "https://raw.githubusercontent.com/zhqhOvO/MoviePilot-Plugins/main/plugins.v3/strmlinkguard/README.md"
+  },
+  "P115IncrementSync": {
+    "name": "115网盘增量STRM同步",
+    "description": "独立扫描115网盘与本地目录，生成新增STRM并可清理失效STRM",
+    "labels": "云盘",
+    "version": "3.0.0",
+    "release": true,
+    "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Frontend/refs/heads/v2/src/assets/images/misc/u115.png",
+    "author": "zhqhOvO",
+    "system_version": ">=3.2.12",
+    "level": 1,
+    "history": {
+      "v3.0.0": "新增独立的115网盘增量STRM同步插件，支持定时生成新增STRM和按删除比例阈值清理失效STRM"
+    }
   }
 }
