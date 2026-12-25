@@ -3,7 +3,7 @@
     "name": "STRM 同步助手",
     "description": "安全核对本地 STRM 与 MoviePilot 115 媒体库，远端明确缺失后清理 STRM 与 mediainfo 配套文件；可按修改时间清理远端旧重复媒体",
     "labels": "工具,云盘",
-    "version": "0.5.7",
+    "version": "0.6.0",
     "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Frontend/refs/heads/v2/src/assets/images/misc/u115.png",
     "author": "OpenAI",
     "release": true,
@@ -11,6 +11,7 @@
     "level": 1,
     "v3t": false,
     "history": {
+      "0.6.0": "全面重写前端界面：拆分模块化组件，新增确认弹窗替代浏览器原生 confirm、Cron 可视化预览与预设、通知模板变量快捷插入、目录重叠实时检测及扫描记录搜索分类筛选。",
       "0.5.7": "将清理按钮名称改为“扫描并清理”。",
       "0.5.6": "插件名称更名为 STRM 同步助手。",
       "0.5.5": "配置页新增发送测试通知按钮，使用已保存模板发送测试消息，不执行扫描或删除。",
