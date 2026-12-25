@@ -1,26 +1,4 @@
 {
-  "AgentRecognizeHelper": {
-    "name": "智能体辅助识别",
-    "description": "仅在整理/入库流程调用 MoviePilot 内置智能助手所配置的 LLM 解析原生无法识别的文件名，并经内置 TMDB 校验后回填官方中文名、年份、TMDB ID 与季集；支持 Token 用量统计与识别通知。",
-    "labels": "AI,识别,LLM,整理辅助,智能助手",
-    "version": "1.3.0",
-    "icon": "Moviepilot_A.png",
-    "author": "zhqhOvO",
-    "level": 1,
-    "release": true,
-    "system_version": ">=3.0.0",
-    "plugin_readme": "https://raw.githubusercontent.com/zhqhOvO/MoviePilot-Plugins/main/README.md",
-    "history": {
-      "v1.3.0": "重构配置解析与生命周期兼容层，修复字符串布尔值误判，优化配置页分组、详情页响应式排版，并保留 AI 识别、TMDB 校验、缓存、历史、Token 统计和通知功能。",
-      "v1.2.2": "优化详情页最近识别记录区域排版：标题与清理按钮同行左右对齐，按钮改为小型 tonal 按钮；说明改为弱化文字提示，空状态取消大块 VAlert，使用轻量居中文字。",
-      "v1.2.1": "详情页新增清理识别记录按钮和 bear-auth API；只清空最近识别记录与累计命中数，保留 Token 用量、识别缓存、插件配置及 MoviePilot 媒体库数据；持久化失败时返回失败并保留内存记录。",
-      "v1.2.0": "限定仅在整理/入库流程执行，避免订阅、搜索、RSS、下载等后台识别触发 AI；AI 结果经 MoviePilot 内置 TMDB 校验，优先输出官方中文名、无中文名时回退英文，回填片名、年份、真实 TMDB ID 与季集，历史与成功通知显示 TMDB ID。",
-      "v1.1.1": "新增原生优先保护：检测到 MoviePilot 开启 RECOGNIZE_PLUGIN_FIRST（优先使用辅助识别）时主动跳过 AI 调用并在日志与详情页提示，避免插件抢在原生识别前写回结果；仅关闭该选项后作为原生识别失败后的兜底执行。",
-      "v1.1.0": "新增识别通知与 Token 用量统计：支持成功、失败/低置信度通知及失败节流；累计并持久化输入、输出、总 Token 与调用结果次数；详情页新增 Token 统计卡片和每条识别记录的 Token 列。",
-      "v1.0.1": "修复详情页识别记录表格排版：时间、置信度、来源列固定宽度且不换行，标题与识别结果列均衡分配宽度并自动换行。",
-      "v1.0.0": "初始版本：监听 NameRecognize，直接调用系统内置智能助手模型识别文件名，校验并回填片名、年份、季集，支持置信度阈值、超时、内存缓存和最近记录。"
-    }
-  },
   "StrmLinkGuard": {
     "name": "STRM 链接守卫",
     "description": "安全核对本地 STRM 与 MoviePilot 115 媒体库，远端明确缺失后清理 STRM 与 mediainfo 配套文件；可按修改时间清理远端旧重复媒体",
@@ -44,19 +22,5 @@
       "0.2.0": "按 MoviePilot v3 StorageChain 严格查询与分页目录遍历合同实现；增加 fail-closed、路径安全校验、演练/清理 API、定时任务、精确 mediainfo 配套规则和测试。"
     },
     "plugin_readme": "https://raw.githubusercontent.com/zhqhOvO/MoviePilot-Plugins/main/plugins.v3/strmlinkguard/README.md"
-  },
-  "P115IncrementSync": {
-    "name": "115网盘增量STRM同步",
-    "description": "独立扫描115网盘与本地目录，生成新增STRM并可清理失效STRM",
-    "labels": "云盘",
-    "version": "3.0.0",
-    "release": true,
-    "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Frontend/refs/heads/v2/src/assets/images/misc/u115.png",
-    "author": "zhqhOvO",
-    "system_version": ">=3.2.12",
-    "level": 1,
-    "history": {
-      "v3.0.0": "新增独立的115网盘增量STRM同步插件，支持定时生成新增STRM和按删除比例阈值清理失效STRM"
-    }
   }
 }

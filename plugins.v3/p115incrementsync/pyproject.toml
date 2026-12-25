@@ -1,5 +1,0 @@
-[project]
-name = "moviepilot-plugin-p115incrementalsync"
-dynamic = ["version"]
-requires-python = ">=3.14"
-dependencies = ["p115client==0.0.9.7.8.3"]
