@@ -144,7 +144,7 @@ onUnmounted(() => { disposed = true; if (timer) window.clearTimeout(timer) })
 <template>
   <div class="guard-page">
     <header class="page-header">
-      <div><div class="eyebrow">STRM LINK GUARD</div><h2>扫描与清理</h2><p>仅在 MoviePilot 完整列举远端目录后判断文件状态；未知情况会保留。</p></div>
+      <div><h2>扫描与清理</h2><p>仅在 MoviePilot 完整列举远端目录后判断文件状态；未知情况会保留。</p></div>
       <div class="header-actions">
         <v-btn color="primary" variant="tonal" size="small" prepend-icon="mdi-cog-outline" @click="emit('switch')">进入设置</v-btn>
         <v-chip :color="statusColor" variant="tonal" size="small">{{ statusLabel }}</v-chip>
@@ -164,7 +164,7 @@ onUnmounted(() => { disposed = true; if (timer) window.clearTimeout(timer) })
       </div>
       <div class="actions">
         <v-btn color="primary" variant="tonal" prepend-icon="mdi-magnify-scan" :loading="busy === 'preview'" :disabled="running || Boolean(busy)" @click="start('preview')">扫描预览（不删除）</v-btn>
-        <v-btn color="error" prepend-icon="mdi-trash-can-outline" :loading="busy === 'clean'" :disabled="running || Boolean(busy)" @click="start('clean')">重新扫描并清理</v-btn>
+        <v-btn color="error" prepend-icon="mdi-trash-can-outline" :loading="busy === 'clean'" :disabled="running || Boolean(busy)" @click="start('clean')">扫描并清理</v-btn>
         <v-btn v-if="running" color="warning" variant="outlined" prepend-icon="mdi-stop-circle-outline" :loading="busy === 'stop'" :disabled="Boolean(busy)" @click="stop">停止任务</v-btn>
       </div>
     </section>

@@ -168,7 +168,6 @@ onMounted(loadStorages)
   <div class="guard-config">
     <header class="config-header">
       <div>
-        <div class="eyebrow">STRM SYNC ASSISTANT</div>
         <h2>目录映射与清理设置</h2>
         <p>通过 MoviePilot 原生目录选择器选择本地目录和 115 目录，插件不会读取或保存 Cookie。</p>
       </div>
