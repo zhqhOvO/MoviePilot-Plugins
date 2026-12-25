@@ -137,6 +137,29 @@ class P115IncrementSync(_PluginBase):
             "moviepilot_address": "",
         }
 
+    def get_page(self) -> List[Dict[str, Any]]:
+        """返回插件详情页"""
+        enabled = bool(getattr(self, "_config", {}).get("enabled"))
+        status_text = "已启用定时同步" if enabled else "未启用定时同步"
+        return [
+            {
+                "component": "VAlert",
+                "props": {
+                    "type": "info",
+                    "variant": "tonal",
+                    "text": f"{status_text}。可通过配置页设置目录映射和同步周期。",
+                },
+            },
+            {
+                "component": "VAlert",
+                "props": {
+                    "type": "warning",
+                    "variant": "tonal",
+                    "text": "清理失效 STRM 受单轮删除比例阈值保护，仅处理本插件或原 P115StrmHelper 生成的 STRM。",
+                },
+            },
+        ]
+
     def get_api(self) -> List[Dict[str, Any]]:
         """返回同步和播放跳转接口"""
         return [
